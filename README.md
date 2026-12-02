@@ -151,6 +151,53 @@ APP_URL=http://127.0.0.1:8082 bash scripts/lr4-demo.sh after-restart
 если времени не хватило. Команда `go build -o /tmp/gosapiens-server ./cmd/server`
 создаёт отдельный бинарник для проверки `SIGTERM`: запускай его вместо `go run`.
 
+## gRPC-сервис ranking — ЛР5–6
+
+Сервис `ranking.v1.RankingService` принимает до 100 кандидатов за один вызов
+`Rank`. Идентификаторы должны быть уникальными и содержать хотя бы один
+непробельный символ. Три счётчика общих интересов должны быть неотрицательными.
+Пропущенный счётчик равен нулю, пустой пакет даёт пустой результат. Ошибки
+входных данных возвращаются со статусом `InvalidArgument`.
+
+Фильмы, музыка и книги имеют одинаковый вес. Каждый общий интерес добавляет один
+балл. Сервис возвращает все переданные ID ровно по одному, от большего балла к
+меньшему. При равном балле ID идут в лексикографическом порядке.
+
+Запустите сервис из корня проекта.
+
+```bash
+go run ./cmd/ranking -addr 127.0.0.1:9091
+```
+
+В другом терминале можно проверить порядок через `grpcurl`.
+
+```bash
+grpcurl -plaintext -import-path . -proto api/ranking/v1/ranking.proto \
+  -d '{"candidates":[{"candidateId":"u2","commonMusicCount":1},{"candidateId":"u1","commonMoviesCount":1,"commonBooksCount":1}]}' \
+  127.0.0.1:9091 ranking.v1.RankingService/Rank
+```
+
+Результат — `["u1", "u2"]` с баллами 2 и 1. Если повысить
+`commonMusicCount` у `u2` до 3, результат будет `["u2", "u1"]`.
+
+```bash
+go test -count=1 ./internal/ranking -v
+go test -race -count=1 ./...
+```
+
+В `internal/rankingtest` сервер `UnavailableServer` возвращает
+`Unavailable`. `NewBlockingServer` позволяет дождаться `Started()`
+перед остановкой backend, продолжить RPC через `Release()` или дождаться
+подтверждения отмены через `Canceled()`.
+
+Чтобы обновить Go-код после изменения схемы, установите `protoc` и добавьте
+генераторы `protoc-gen-go` v1.36.5 и `protoc-gen-go-grpc` v1.5.1 в `PATH`.
+
+```bash
+protoc --go_out=. --go_opt=paths=source_relative \
+  --go-grpc_out=. --go-grpc_opt=paths=source_relative api/ranking/v1/ranking.proto
+```
+
 ## Структура проекта
 
 - `internal/domain` — общие типы предметной области
