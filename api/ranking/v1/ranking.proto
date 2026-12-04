@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package ranking.v1;
+
+option go_package = "github.com/kmradished/GOsapiens/api/ranking/v1;rankingv1";
+
+service RankingService {
+  rpc Rank(RankRequest) returns (RankResponse);
+}
+
+message Candidate {
+  string candidate_id = 1;
+  int32 common_movies_count = 2;
+  int32 common_music_count = 3;
+  int32 common_books_count = 4;
+}
+
+message RankRequest {
+  repeated Candidate candidates = 1;
+}
+
+message RankResponse {
+  repeated string candidate_ids = 1;
+}
