@@ -14,6 +14,7 @@ import (
 var (
 	ErrInvalidConfig     = errors.New("invalid ranking client configuration")
 	ErrInvalidCandidates = errors.New("invalid ranking candidates")
+	ErrInvalidResponse   = errors.New("ranking response is not an exact permutation of requested IDs")
 )
 
 type Candidate struct {
@@ -24,8 +25,9 @@ type Candidate struct {
 }
 
 type Result struct {
-	IDs      []domain.UserID
-	Fallback bool
+	IDs           []domain.UserID
+	Fallback      bool
+	FallbackCause error `json:"-"`
 }
 
 type RankFunc func(context.Context, []Candidate) ([]domain.UserID, error)
@@ -43,7 +45,7 @@ func New(rank RankFunc, timeout time.Duration) (*Client, error) {
 }
 
 func (c *Client) Rank(ctx context.Context, candidates []Candidate) (Result, error) {
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		return Result{}, err
 	}
 	if err := validateCandidates(candidates); err != nil {
@@ -59,25 +61,41 @@ func (c *Client) Rank(ctx context.Context, candidates []Candidate) (Result, erro
 	request := append([]Candidate(nil), candidates...)
 	ids, err := c.rank(rpcCtx, request)
 
-	if parentErr := ctx.Err(); parentErr != nil {
+	if parentErr := contextError(ctx); parentErr != nil {
 		return Result{}, parentErr
 	}
 
-	fallback := err != nil ||
-		rpcCtx.Err() != nil ||
-		!isPermutation(candidates, ids)
+	cause := errors.Join(err, contextError(rpcCtx))
+	if cause == nil && !isPermutation(candidates, ids) {
+		cause = ErrInvalidResponse
+	}
 
-	if fallback {
+	if cause != nil {
 		ids = localOrder(candidates)
+		cause = fmt.Errorf("ranking fallback: %w", cause)
 	} else {
 		ids = append([]domain.UserID(nil), ids...)
 	}
 
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		return Result{}, err
 	}
 
-	return Result{IDs: ids, Fallback: fallback}, nil
+	return Result{
+		IDs:           ids,
+		Fallback:      cause != nil,
+		FallbackCause: cause,
+	}, nil
+}
+
+func contextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func validateCandidates(candidates []Candidate) error {
