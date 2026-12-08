@@ -21,6 +21,16 @@ type Config struct {
 	ReadHeaderTimeout     time.Duration
 	IdleTimeout           time.Duration
 	ShutdownTimeout       time.Duration
+	RankingAddr           string
+	RankingTimeout        time.Duration
+	StartupTimeout        time.Duration
+	ProbeInterval         time.Duration
+	ProbeTimeout          time.Duration
+	ReadyTTL              time.Duration
+	RecoveryThreshold     int
+	MaxActiveRequests     int
+	MaxQueuedRequests     int
+	DBMaxConns            int
 }
 
 func LoadConfig() (Config, error) {
@@ -36,6 +46,16 @@ func LoadConfig() (Config, error) {
 		ReadHeaderTimeout:     2 * time.Second,
 		IdleTimeout:           30 * time.Second,
 		ShutdownTimeout:       3 * time.Second,
+		RankingAddr:           "127.0.0.1:9091",
+		RankingTimeout:        200 * time.Millisecond,
+		StartupTimeout:        3 * time.Second,
+		ProbeInterval:         time.Second,
+		ProbeTimeout:          300 * time.Millisecond,
+		ReadyTTL:              3 * time.Second,
+		RecoveryThreshold:     2,
+		MaxActiveRequests:     4,
+		MaxQueuedRequests:     8,
+		DBMaxConns:            8,
 	}
 	if value, ok := os.LookupEnv("HTTP_ADDR"); ok {
 		cfg.Addr = value
@@ -45,6 +65,12 @@ func LoadConfig() (Config, error) {
 	}
 	if value, ok := os.LookupEnv("PROFILE_URL"); ok {
 		cfg.ProfileURL = value
+	}
+	if value, ok := os.LookupEnv("RANKING_ADDR"); ok {
+		cfg.RankingAddr = value
+	}
+	if host, port, err := net.SplitHostPort(cfg.RankingAddr); err != nil || host == "" || port == "" {
+		return Config{}, fmt.Errorf("RANKING_ADDR must be host:port")
 	}
 	baseURL, err := url.Parse(cfg.ProfileURL)
 	if err != nil || baseURL.Hostname() == "" || (baseURL.Scheme != "http" && baseURL.Scheme != "https") {
@@ -63,6 +89,11 @@ func LoadConfig() (Config, error) {
 		{"READ_HEADER_TIMEOUT", &cfg.ReadHeaderTimeout},
 		{"IDLE_TIMEOUT", &cfg.IdleTimeout},
 		{"SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout},
+		{"RANKING_TIMEOUT", &cfg.RankingTimeout},
+		{"STARTUP_TIMEOUT", &cfg.StartupTimeout},
+		{"PROBE_INTERVAL", &cfg.ProbeInterval},
+		{"PROBE_TIMEOUT", &cfg.ProbeTimeout},
+		{"READY_TTL", &cfg.ReadyTTL},
 	}
 	for _, setting := range durations {
 		if value, ok := os.LookupEnv(setting.name); ok {
@@ -72,6 +103,31 @@ func LoadConfig() (Config, error) {
 			}
 			*setting.value = parsed
 		}
+	}
+	integers := []struct {
+		name  string
+		value *int
+		min   int
+	}{
+		{"RECOVERY_THRESHOLD", &cfg.RecoveryThreshold, 1},
+		{"MAX_ACTIVE_REQUESTS", &cfg.MaxActiveRequests, 1},
+		{"MAX_QUEUED_REQUESTS", &cfg.MaxQueuedRequests, 0},
+		{"DB_MAX_CONNS", &cfg.DBMaxConns, 1},
+	}
+	for _, setting := range integers {
+		if value, ok := os.LookupEnv(setting.name); ok {
+			parsed, err := strconv.Atoi(value)
+			if err != nil || parsed < setting.min {
+				return Config{}, fmt.Errorf("%s must be an integer >= %d", setting.name, setting.min)
+			}
+			*setting.value = parsed
+		}
+	}
+	if cfg.DBMaxConns > 1<<31-1 {
+		return Config{}, fmt.Errorf("DB_MAX_CONNS is too large")
+	}
+	if cfg.ReadyTTL <= cfg.ProbeInterval {
+		return Config{}, fmt.Errorf("READY_TTL must be greater than PROBE_INTERVAL")
 	}
 	if value, ok := os.LookupEnv("PROFILE_MAX_BYTES"); ok {
 		cfg.ProfileMaxBytes, err = strconv.ParseInt(value, 10, 64)

@@ -1,19 +1,76 @@
 services:
   db:
-    image: postgres:18
+    image: postgres:18.1
     environment:
-      POSTGRES_USER: gosapiens
-      POSTGRES_PASSWORD: gosapiens
-      POSTGRES_DB: gosapiens
+      POSTGRES_USER: ${POSTGRES_USER:-gosapiens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gosapiens}
+      POSTGRES_DB: ${POSTGRES_DB:-gosapiens}
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:${DB_PORT:-55432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gosapiens -d gosapiens"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 2s
       timeout: 3s
       retries: 20
+
+  profile-api:
+    build:
+      context: .
+      target: profile-api
+    image: gosapiens-profile-api:lr56
+    ports:
+      - "127.0.0.1:${PROFILE_PORT:-8081}:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/profiles/u1"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  ranking:
+    build:
+      context: .
+      target: ranking
+    image: gosapiens-ranking:lr56
+    ports:
+      - "127.0.0.1:${RANKING_PORT:-9091}:9091"
+
+  backend:
+    build:
+      context: .
+      target: backend
+    image: gosapiens-backend:lr56
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    environment:
+      HTTP_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-gosapiens}:${POSTGRES_PASSWORD:-gosapiens}@db:5432/${POSTGRES_DB:-gosapiens}?sslmode=disable
+      PROFILE_URL: http://profile-api:8081
+      RANKING_ADDR: ranking:9091
+      STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-3s}
+      COMMAND_TIMEOUT: ${COMMAND_TIMEOUT:-700ms}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-3s}
+      RANKING_TIMEOUT: ${RANKING_TIMEOUT:-200ms}
+      PROBE_INTERVAL: ${PROBE_INTERVAL:-1s}
+      PROBE_TIMEOUT: ${PROBE_TIMEOUT:-300ms}
+      READY_TTL: ${READY_TTL:-3s}
+      RECOVERY_THRESHOLD: ${RECOVERY_THRESHOLD:-2}
+      MAX_ACTIVE_REQUESTS: ${MAX_ACTIVE_REQUESTS:-4}
+      MAX_QUEUED_REQUESTS: ${MAX_QUEUED_REQUESTS:-8}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-8}
+    depends_on:
+      db:
+        condition: service_healthy
+      profile-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+    stop_grace_period: 10s
 
 volumes:
   postgres_data:

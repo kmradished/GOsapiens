@@ -10,16 +10,20 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	rankingv1 "github.com/kmradished/GOsapiens/api/ranking/v1"
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/discoveryhttp"
+	"github.com/kmradished/GOsapiens/internal/lifecycle"
 	"github.com/kmradished/GOsapiens/internal/likehttp"
 	"github.com/kmradished/GOsapiens/internal/likes"
 	"github.com/kmradished/GOsapiens/internal/postgres"
 	"github.com/kmradished/GOsapiens/internal/profileapi"
 	"github.com/kmradished/GOsapiens/internal/profilehttp"
 	"github.com/kmradished/GOsapiens/internal/webserver"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func main() {
@@ -31,39 +35,103 @@ func main() {
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger) (err error) {
 	cfg, err := webserver.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	httpClient := webserver.NewHTTPClient(cfg)
-	defer httpClient.CloseIdleConnections()
-	profiles, err := profileapi.NewClient(cfg.ProfileURL, httpClient, cfg.ProfileMaxBytes)
-	if err != nil {
-		return fmt.Errorf("profile client: %w", err)
-	}
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	connect, cancelConnect := context.WithTimeout(stop, 3*time.Second)
-	pool, err := postgres.Open(connect, os.Getenv("DATABASE_URL"))
-	cancelConnect()
+	resources, err := assemble(stop, cfg)
 	if err != nil {
-		return fmt.Errorf("database: %w", err)
+		return err
 	}
-	defer pool.Close()
-
-	handler := newHandler(cfg, logger, profiles, postgres.New(pool))
+	defer func() { err = errors.Join(err, resources.cleanup.Close()) }()
+	ready := webserver.NewReadiness(cfg.ReadyTTL, cfg.RecoveryThreshold)
+	admission, err := webserver.NewAdmission(cfg.MaxActiveRequests, cfg.MaxQueuedRequests)
+	if err != nil {
+		return err
+	}
+	work, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	monitor, stopMonitor := context.WithCancel(context.Background())
+	defer stopMonitor()
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		ready.Monitor(monitor, cfg.ProbeInterval, cfg.ProbeTimeout,
+			func(ctx context.Context) (error, error) {
+				databaseErr := postgres.CheckReady(ctx, resources.pool)
+				rpc, cancel := context.WithTimeout(ctx, cfg.RankingTimeout)
+				defer cancel()
+				_, rankingErr := resources.ranking.Rank(rpc, &rankingv1.RankRequest{})
+				return databaseErr, rankingErr
+			}, logger)
+	}()
+	handler := newHandler(cfg, logger, resources.profiles, postgres.New(resources.pool), ready, admission)
 	server := webserver.NewHTTPServer(cfg, handler)
-	listener, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	logger.Info("server started", "address", listener.Addr().String())
-	return webserver.Run(stop, server, listener, cfg.ShutdownTimeout)
+	server.BaseContext = func(net.Listener) context.Context { return work }
+	logger.Info("server started", "address", resources.listener.Addr().String())
+	return webserver.RunManaged(stop, server, resources.listener, cfg.ShutdownTimeout, webserver.Shutdown{
+		Logger: logger, Admission: admission, Readiness: ready, CancelRequests: cancelWork,
+		StopMonitor: stopMonitor, MonitorDone: monitorDone,
+	})
 }
 
-func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.ProfileSource, store *postgres.Store) http.Handler {
+type resources struct {
+	pool     *pgxpool.Pool
+	ranking  rankingv1.RankingServiceClient
+	profiles *profileapi.Client
+	listener net.Listener
+	cleanup  lifecycle.Cleanup
+}
+
+func assemble(ctx context.Context, cfg webserver.Config) (_ *resources, err error) {
+	r := &resources{}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, r.cleanup.Close())
+		}
+	}()
+	httpClient := webserver.NewHTTPClient(cfg)
+	r.cleanup.Add(func() error { httpClient.CloseIdleConnections(); return nil })
+	r.profiles, err = profileapi.NewClient(cfg.ProfileURL, httpClient, cfg.ProfileMaxBytes)
+	if err != nil {
+		return nil, fmt.Errorf("profile client: %w", err)
+	}
+	connect, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)
+	r.pool, err = postgres.OpenWithMaxConns(connect, os.Getenv("DATABASE_URL"), int32(cfg.DBMaxConns))
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	r.cleanup.Add(func() error { r.pool.Close(); return nil })
+	conn, err := grpc.NewClient(cfg.RankingAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("ranking client: %w", err)
+	}
+	r.cleanup.Add(conn.Close)
+	r.ranking = rankingv1.NewRankingServiceClient(conn)
+	r.listener, err = net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	r.cleanup.Add(func() error {
+		err := r.listener.Close()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		return err
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.ProfileSource,
+	store *postgres.Store, ready *webserver.Readiness, admission *webserver.Admission,
+) http.Handler {
 	// До транзакции проверяем профили. Блокировку проверяет Store.Like под lockPair.
 	checker := likes.NewService(profiles, nil)
 	like := application.NewServiceWithLikeStore(checker.Check, store)
@@ -79,7 +147,7 @@ func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.Profil
 	getDiscovery := discoveryhttp.NewGetDiscoveryContextHandler(discovery.DiscoverContext, webserver.CurrentUser)
 	profile := profilehttp.NewHandler(store, webserver.CurrentUser, webserver.ValidID)
 
-	return webserver.NewHandlerWithRoutes(cfg, logger, map[string]http.Handler{
+	return webserver.NewManagedHandler(cfg, logger, map[string]http.Handler{
 		"PUT /v1/me/likes/{targetID}":    putLike,
 		"DELETE /v1/me/likes/{targetID}": deleteLike,
 		"GET /v1/me/pairs/{targetID}":    getPair,
@@ -87,5 +155,5 @@ func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.Profil
 		"GET /v1/me/discovery":           getDiscovery,
 		"GET /v1/profiles/{profileID}":   profile,
 		"PUT /v1/profiles/{profileID}":   profile,
-	})
+	}, ready, admission)
 }

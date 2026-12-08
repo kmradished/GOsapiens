@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 10
     services:
       db:
-        image: postgres:18
+        image: postgres:18.1
         env:
           POSTGRES_USER: gosapiens
           POSTGRES_PASSWORD: gosapiens
@@ -83,4 +83,17 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: PostgreSQL tests
-        run: go test -race -tags=dbintegration -count=1 ./internal/postgres -v
+        run: go test -race -tags=dbintegration -count=1 ./internal/postgres ./cmd/server -v
+
+  lifecycle:
+    name: Compose lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build, migrate and check isolated services
+        run: bash scripts/lr56-smoke.sh

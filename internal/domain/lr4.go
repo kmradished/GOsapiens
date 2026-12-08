@@ -8,6 +8,7 @@ var (
 	ErrBlocked              = errors.New("pair is blocked")
 	ErrTransactionRetryable = errors.New("transaction can be retried")
 	ErrCommitUnconfirmed    = errors.New("transaction commit is unconfirmed")
+	ErrDatabaseUnavailable  = errors.New("database is unavailable")
 )
 
 // PairChange — результат блокировки или отзыва собственного лайка.

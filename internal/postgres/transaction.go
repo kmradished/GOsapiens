@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,13 +24,31 @@ func rollback(tx pgx.Tx) {
 }
 
 func classify(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
+		var connectErr *pgconn.ConnectError
+		var networkErr net.Error
+		if errors.As(err, &connectErr) || errors.As(err, &networkErr) ||
+			errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, net.ErrClosed) || pgconn.SafeToRetry(err) {
+			return fmt.Errorf("%w: %w", domain.ErrDatabaseUnavailable, err)
+		}
 		return err
+	}
+	if strings.HasPrefix(pgErr.Code, "08") {
+		return fmt.Errorf("%w: %w", domain.ErrDatabaseUnavailable, err)
 	}
 	switch pgErr.Code {
 	case "40001", "40P01":
 		return fmt.Errorf("%w: %w", domain.ErrTransactionRetryable, err)
+	case "57P01", "57P02", "57P03", "53300", "42P01", "42703":
+		return fmt.Errorf("%w: %w", domain.ErrDatabaseUnavailable, err)
 	case "23503":
 		if pgErr.ConstraintName == "pairs_left_profile_fk" || pgErr.ConstraintName == "pairs_right_profile_fk" {
 			return fmt.Errorf("%w: %w", domain.ErrProfileNotFound, err)
