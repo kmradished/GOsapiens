@@ -66,6 +66,8 @@ func NewGetDiscoveryContextHandler(discover func(context.Context, domain.UserID,
 		if err != nil {
 			slog.ErrorContext(r.Context(), "discovery failed", "request_id", w.Header().Get("X-Request-ID"), "error", err)
 			switch {
+			case errors.Is(err, domain.ErrDatabaseUnavailable):
+				writeError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
 			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 				writeError(w, http.StatusGatewayTimeout, "database_timeout", "Database operation timed out")
 			case errors.Is(err, domain.ErrTransactionRetryable):

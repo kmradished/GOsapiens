@@ -32,6 +32,16 @@ func TestLoadConfigRejectsInvalidSettings(t *testing.T) {
 		{"CLIENT_TIMEOUT", "later"},
 		{"SHUTDOWN_TIMEOUT", "-1s"},
 		{"PROFILE_MAX_BYTES", "0"},
+		{"MAX_ACTIVE_REQUESTS", "0"},
+		{"MAX_QUEUED_REQUESTS", "-1"},
+		{"DB_MAX_CONNS", "0"},
+		{"DB_MAX_CONNS", "2147483648"},
+		{"RECOVERY_THRESHOLD", "0"},
+		{"STARTUP_TIMEOUT", "0s"},
+		{"RANKING_TIMEOUT", "0s"},
+		{"PROBE_INTERVAL", "0s"},
+		{"READY_TTL", "500ms"},
+		{"RANKING_ADDR", ""},
 	} {
 		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
 			t.Setenv(tc.name, tc.value)
@@ -40,5 +50,15 @@ func TestLoadConfigRejectsInvalidSettings(t *testing.T) {
 				t.Fatalf("LoadConfig error = %v; want error naming %s", err, tc.name)
 			}
 		})
+	}
+}
+
+func TestLoadConfigAllowsNoQueue(t *testing.T) {
+	t.Setenv("MAX_QUEUED_REQUESTS", "0")
+	t.Setenv("PROBE_INTERVAL", "2s")
+	t.Setenv("READY_TTL", "4s")
+	cfg, err := webserver.LoadConfig()
+	if err != nil || cfg.MaxQueuedRequests != 0 || cfg.ProbeInterval != 2*time.Second || cfg.ReadyTTL != 4*time.Second {
+		t.Fatalf("config=%+v err=%v", cfg, err)
 	}
 }

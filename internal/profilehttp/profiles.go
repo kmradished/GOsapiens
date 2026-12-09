@@ -87,6 +87,8 @@ func writeProfileError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		slog.ErrorContext(r.Context(), "profile request failed", "request_id", w.Header().Get("X-Request-ID"), "error", err)
 		switch {
+		case errors.Is(err, domain.ErrDatabaseUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
 		case errors.Is(err, domain.ErrCommitUnconfirmed):
 			writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "Read the profile to check whether the update was saved")
 		case errors.Is(err, domain.ErrTransactionRetryable):

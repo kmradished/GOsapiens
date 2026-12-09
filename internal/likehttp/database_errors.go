@@ -10,6 +10,8 @@ import (
 
 func writeDatabaseError(w http.ResponseWriter, err error) bool {
 	switch {
+	case errors.Is(err, domain.ErrDatabaseUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
 	case errors.Is(err, domain.ErrCommitUnconfirmed):
 		writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed",
 			"Transaction outcome is unknown; read pair state")

@@ -23,15 +23,22 @@ func New(pool *pgxpool.Pool) *Store {
 // Open проверяет подключение. Вызывающий код ограничивает ctx по времени
 // и вызывает pool.Close при остановке приложения.
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	return OpenWithMaxConns(ctx, databaseURL, 8)
+}
+
+func OpenWithMaxConns(ctx context.Context, databaseURL string, maxConns int32) (*pgxpool.Pool, error) {
 	if strings.TrimSpace(databaseURL) == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
+	}
+	if maxConns <= 0 {
+		return nil, errors.New("database pool limit must be positive")
 	}
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		// Ошибка pgx может содержать секреты из строки подключения.
 		return nil, errors.New("invalid DATABASE_URL")
 	}
-	cfg.MaxConns = 8
+	cfg.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open database pool: %w", err)

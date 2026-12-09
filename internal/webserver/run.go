@@ -4,35 +4,84 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
 )
 
-// Run использует порядок остановки из примера C5 преподавателя.
+type Shutdown struct {
+	Logger         *slog.Logger
+	Admission      *Admission
+	Readiness      *Readiness
+	CancelRequests context.CancelFunc
+	StopMonitor    context.CancelFunc
+	MonitorDone    <-chan struct{}
+}
+
 func Run(stop context.Context, srv *http.Server, listener net.Listener, grace time.Duration) error {
+	return RunManaged(stop, srv, listener, grace, Shutdown{})
+}
+
+func RunManaged(stop context.Context, srv *http.Server, listener net.Listener,
+	grace time.Duration, shutdown Shutdown,
+) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
+	var serveErr error
+	alreadyStopped := false
 	select {
-	case err := <-served:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+	case serveErr = <-served:
+		alreadyStopped = true
 	case <-stop.Done():
 	}
 
-	// Контекст остановки уже отменён, поэтому для ожидания нужен отдельный.
+	if shutdown.Readiness != nil {
+		shutdown.Readiness.Drain()
+	}
+	if shutdown.Admission != nil {
+		shutdown.Admission.Drain()
+	}
+	if shutdown.StopMonitor != nil {
+		shutdown.StopMonitor()
+	}
+	if shutdown.Logger != nil {
+		shutdown.Logger.Info("drain started")
+	}
+	// Сигнал не отменяет активные запросы: сначала даём им завершиться.
 	drain, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	if err := srv.Shutdown(drain); err != nil {
-		closeErr := srv.Close()
-		<-served
-		return errors.Join(fmt.Errorf("shutdown: %w", err), closeErr)
+	var shutdownErr error
+	if !alreadyStopped {
+		shutdownErr = srv.Shutdown(drain)
 	}
-	err := <-served
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	if shutdownErr != nil && shutdown.Logger != nil {
+		shutdown.Logger.Warn("grace period expired; canceling requests", "error", shutdownErr)
 	}
-	return err
+	if shutdown.CancelRequests != nil {
+		shutdown.CancelRequests()
+	}
+	if shutdownErr != nil || alreadyStopped {
+		shutdownErr = errors.Join(shutdownErr, srv.Close())
+	}
+	if !alreadyStopped {
+		serveErr = <-served
+	}
+	// Close не ждёт выхода обработчиков: это обязанность владельца.
+	if shutdown.Admission != nil {
+		shutdown.Admission.Wait()
+	}
+	if shutdown.MonitorDone != nil {
+		<-shutdown.MonitorDone
+	}
+	if shutdown.Logger != nil {
+		shutdown.Logger.Info("request handlers and monitor stopped")
+	}
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	if shutdownErr != nil {
+		shutdownErr = fmt.Errorf("shutdown: %w", shutdownErr)
+	}
+	return errors.Join(serveErr, shutdownErr)
 }
