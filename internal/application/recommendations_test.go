@@ -93,8 +93,8 @@ func TestRecommendationsPartialAndFallbackAreIndependent(t *testing.T) {
 				return nil, batchErr
 			}
 			return map[domain.UserID]domain.Interests{
-				ids[0]: {Movies: []string{"Dune"}, Books: []string{}}, // Known overlap, unknown music.
-				ids[1]: {Movies: []string{}, Music: []string{}},       // Unknown books, no known overlap.
+				ids[0]: {Movies: []string{"Dune"}, Books: []string{}},
+				ids[1]: {Movies: []string{}, Music: []string{}},
 				ids[2]: {Movies: []string{"Arrival"}, Books: []string{}},
 			}, nil
 		},

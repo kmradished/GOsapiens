@@ -108,7 +108,6 @@ func seedRecommendationBenchmark(b *testing.B, store *Store) []measuredCard {
 	if err != nil {
 		b.Fatal(err)
 	}
-	// Expected order and feature lists are derived directly from the fixture.
 	want := make([]measuredCard, 0, 100)
 	for _, divisibility := range []int{2, 1, 0} {
 		for i := 1; i <= 100; i++ {

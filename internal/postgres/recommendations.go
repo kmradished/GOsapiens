@@ -8,8 +8,6 @@ import (
 )
 
 func (s *Store) RecommendationWindow(ctx context.Context, actorID domain.UserID, limit int) (domain.Interests, []domain.UserID, error) {
-	// Eligibility and catalog order use one statement snapshot. Position 0 is
-	// reserved for the actor row by the existing positive-position constraint.
 	rows, err := s.Pool.Query(ctx, `
 		WITH actor AS (
 			SELECT id, movies, music, books FROM profiles WHERE id = $1

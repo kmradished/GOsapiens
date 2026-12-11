@@ -47,7 +47,6 @@ func NewGRPC(
 	return &GRPCClient{Client: client, conn: conn}, nil
 }
 
-// NewWithService reuses a service stub owned by the caller, including its connection.
 func NewWithService(service rankingv1.RankingServiceClient, timeout time.Duration) (*Client, error) {
 	if service == nil {
 		return nil, ErrInvalidConfig

@@ -14,7 +14,6 @@ func Discover(current domain.Profile, candidates []domain.Profile) []AnonymousCa
 	return result
 }
 
-// DiscoverCard applies the same shared-interest rule to an individual profile.
 func DiscoverCard(current, candidate domain.Profile) (AnonymousCard, bool) {
 	if candidate.ID == current.ID || !candidate.Active {
 		return AnonymousCard{}, false

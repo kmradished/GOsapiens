@@ -18,9 +18,7 @@ const (
 )
 
 type RecommendationSource interface {
-	// RecommendationWindow supplies the actor and unique, eligible IDs in catalog order.
 	RecommendationWindow(ctx context.Context, actorID domain.UserID, limit int) (domain.Interests, []domain.UserID, error)
-	// A missing ID or nil category means unknown. An empty non-nil category is known.
 	RecommendationInterests(ctx context.Context, ids []domain.UserID) (map[domain.UserID]domain.Interests, error)
 }
 
@@ -144,8 +142,6 @@ func (s *RecommendationService) prepareBatch(ctx context.Context, current domain
 		if values.Movies == nil || values.Music == nil || values.Books == nil {
 			batch.err = errors.Join(batch.err, fmt.Errorf("incomplete interests for %q", id))
 		}
-		// Discover requires positive evidence of shared interests. Unknown categories
-		// can contribute neither to eligibility nor to the explicit interest filter.
 		card, ok := interests.DiscoverCard(current, domain.Profile{ID: id, Active: true, Interests: values})
 		if ok && matchesInterest(card, interest) {
 			batch.cards = append(batch.cards, card)
