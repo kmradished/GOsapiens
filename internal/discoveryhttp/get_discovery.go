@@ -78,17 +78,21 @@ func NewGetDiscoveryContextHandler(discover func(context.Context, domain.UserID,
 			return
 		}
 
-		items := make([]discoveryCard, 0, len(cards))
-		for _, card := range cards {
-			items = append(items, discoveryCard{
-				CandidateID:  card.CandidateID,
-				CommonMovies: card.CommonMovies,
-				CommonMusic:  card.CommonMusic,
-				CommonBooks:  card.CommonBooks,
-			})
-		}
-		writeJSON(w, http.StatusOK, discoveryResponse{Items: items, Limit: query.Limit, Offset: query.Offset})
+		writeJSON(w, http.StatusOK, newDiscoveryResponse(cards, query))
 	}
+}
+
+func newDiscoveryResponse(cards []interests.AnonymousCard, query application.DiscoveryQuery) discoveryResponse {
+	items := make([]discoveryCard, 0, len(cards))
+	for _, card := range cards {
+		items = append(items, discoveryCard{
+			CandidateID:  card.CandidateID,
+			CommonMovies: card.CommonMovies,
+			CommonMusic:  card.CommonMusic,
+			CommonBooks:  card.CommonBooks,
+		})
+	}
+	return discoveryResponse{Items: items, Limit: query.Limit, Offset: query.Offset}
 }
 
 func parseQuery(rawQuery string) (application.DiscoveryQuery, error) {

@@ -18,7 +18,7 @@ import (
 
 // Каждому тесту — отдельная schema. Отсутствие БД является ошибкой,
 // а обычный go test без build tag не включает интеграционные проверки.
-func testStore(t *testing.T) *Store {
+func testStore(t testing.TB) *Store {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {

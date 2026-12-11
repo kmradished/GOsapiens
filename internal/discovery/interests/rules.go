@@ -6,31 +6,26 @@ func Discover(current domain.Profile, candidates []domain.Profile) []AnonymousCa
 	result := make([]AnonymousCard, 0)
 
 	for _, candidate := range candidates {
-		if candidate.ID == current.ID {
-			continue
+		if card, ok := DiscoverCard(current, candidate); ok {
+			result = append(result, card)
 		}
-
-		if !candidate.Active {
-			continue
-		}
-
-		commonMovies := common(current.Interests.Movies, candidate.Interests.Movies)
-		commonMusic := common(current.Interests.Music, candidate.Interests.Music)
-		commonBooks := common(current.Interests.Books, candidate.Interests.Books)
-
-		if len(commonMovies) == 0 && len(commonMusic) == 0 && len(commonBooks) == 0 {
-			continue
-		}
-
-		result = append(result, AnonymousCard{
-			CandidateID:  candidate.ID,
-			CommonMovies: commonMovies,
-			CommonMusic:  commonMusic,
-			CommonBooks:  commonBooks,
-		})
 	}
 
 	return result
+}
+
+// DiscoverCard applies the same shared-interest rule to an individual profile.
+func DiscoverCard(current, candidate domain.Profile) (AnonymousCard, bool) {
+	if candidate.ID == current.ID || !candidate.Active {
+		return AnonymousCard{}, false
+	}
+	card := AnonymousCard{
+		CandidateID:  candidate.ID,
+		CommonMovies: common(current.Interests.Movies, candidate.Interests.Movies),
+		CommonMusic:  common(current.Interests.Music, candidate.Interests.Music),
+		CommonBooks:  common(current.Interests.Books, candidate.Interests.Books),
+	}
+	return card, len(card.CommonMovies)+len(card.CommonMusic)+len(card.CommonBooks) > 0
 }
 
 func common(left, right []string) []string {
