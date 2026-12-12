@@ -893,7 +893,7 @@ ranking и Profile API. DATABASE_URL проверяющей команды до�
 Ожидаемый сценарием ответ рекомендаций содержит items, limit, offset,
 fallback и partial. Карточки содержат candidate_id и анонимные признаки.
 Для обычного прогона ожидаются fallback=false и partial=false.
-Этот DTO необходимо сверить с реализацией рекомендаций при интеграции.
+Формат проверен на общей сборке с настоящей ручкой рекомендаций 12.12.2026.
 
 На подготовленном стенде в PowerShell:
 
@@ -916,6 +916,12 @@ go run ./cmd/linkup-check -report $report
 БД и фикстуры при этом не сбрасываются.
 
 ```powershell
+docker compose up -d --no-deps --force-recreate backend
+```
+
+После возвращения HTTP 200 и `ranking=true` от `/readyz`:
+
+```powershell
 go run ./cmd/linkup-check -verify-saved -report $report
 ```
 
@@ -932,26 +938,68 @@ go run ./cmd/linkup-check -verify-saved -report $report -app-url http://127.0.0.
 
 ### Проверки и фактические результаты
 
-Локальные результаты на 05.12.2026:
+Общий прогон выполнен 12.12.2026 на commit `3ecb66d8ed4f00caeec7364ce5f7205e3f27cd3d`.
+Windows, Go 1.27.1; контейнеры собраны через Dockerfile с Go 1.24.0,
+PostgreSQL 18.1. Использован отдельный Compose-проект
+`gosapiens-arina-lr56-check`: backend на 18082, Profile API на 18083,
+ranking на 19092, PostgreSQL на 55434. Фикстуры загружены один раз,
+до первого запуска LinkUp.
 
 | Проверка | Результат |
 | --- | --- |
 | go test -count=1 ./... | PASS |
 | go vet ./... | Без замечаний |
-| go test -race -count=1 ./internal/rankingclient | PASS |
-| go test -race -count=1 ./internal/linkupcheck | PASS |
-| go test -race -tags=dbintegration -count=1 ./internal/postgres -v | PASS |
-| Полный основной сценарий в TestLinkupScenarioWithPostgresAndHTTP | PASS |
-| Режимы Profile API и восстановление после ошибки проверки | PASS |
-| Полный запуск на общей сборке ЛР5–6 | Ожидает интеграции |
-| Пересоздание реального backend и проверка второго экземпляра | Ожидает общего стенда |
-| Инцидент с сопоставлением HTTP, readiness и лога | Ожидает общей инфраструктуры |
+| go test -race -count=1 -timeout=90s ./internal/rankingclient ./internal/linkupcheck ./internal/application ./internal/discoveryhttp ./internal/webserver | PASS |
+| go test -race -tags=dbintegration -count=1 -timeout=90s ./internal/postgres ./cmd/server | PASS, настоящая PostgreSQL |
+| go run ./cmd/linkup-check -report $report | Код 0, LinkUp passed; ID из выдачи: actor=u1, target=u2, stale_target=u4 |
+| Profile API: ok / missing / error / slow / large | Like: 200 / 404 / 502 / 504 / 502; после восстановления снова 200 |
+| Отключение ranking | Рекомендации: 200, fallback=true, partial=false; readiness: 200, ranking=false |
+| Восстановление ranking | Рекомендации: 200, fallback=false; состав и порядок карточек сохранены |
+| Отключение PostgreSQL | GET пары: 503; readiness: 503, database=false; healthz: 200 |
+| Восстановление PostgreSQL | Readiness и рекомендации: 200; fallback=false, partial=false |
+| Пересоздание backend без reset | Контейнер backend заменён, контейнер БД прежний; -verify-saved завершился с кодом 0 |
+| Единственность мэтча после пересоздания | Для u1/u2 одна запись matches, active=false; для устаревшей рекомендации u1/u4 записей matches нет |
+| Сопоставление инцидента по request ID | Ответ 503 и запись http request с request_id=199; readiness подтвердила отказ БД |
 
 В RPC-тестах используется настоящий gRPC через bufconn.
 В интеграционных тестах LinkUp HTTP, Profile API и PostgreSQL настоящие,
 а рекомендации заменены тестовым обработчиком на основе discovery.
-Эти тесты не подтверждают работу реализации рекомендаций Даши или
-фактическое пересоздание процесса backend.
+Отдельно от этих тестов выполнен описанный выше прогон общей сборки:
+рекомендации Даши, gRPC-клиент, ranking и остальные сервисы настоящие.
+
+На тестовом стенде перед запуском команды были заданы:
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "gosapiens-arina-lr56-check"
+$env:DB_PORT = "55434"
+$env:BACKEND_PORT = "18082"
+$env:PROFILE_PORT = "18083"
+$env:RANKING_PORT = "19092"
+$env:DATABASE_URL = "postgres://gosapiens:gosapiens@127.0.0.1:55434/gosapiens?sslmode=disable"
+$env:APP_URL = "http://127.0.0.1:18082"
+$env:PROFILE_URL = "http://127.0.0.1:18083"
+$report = Join-Path $env:TEMP "gosapiens-linkup-report.json"
+```
+
+После LinkUp по очереди выполнены `docker compose stop ranking`,
+`docker compose start ranking`, `docker compose stop db` и
+`docker compose start db`. Между шагами проверялись `/readyz`,
+`GET /v1/me/recommendations?limit=20&offset=0` и GET пары.
+При отказе ranking и после восстановления карточки оставались `[u5, u6]`;
+менялся только fallback. Бизнес-запросы отправлялись с `X-Demo-User: u1`.
+
+Инцидент БД, 12.12.2026 16:38:42 МСК:
+
+- `GET /v1/me/pairs/u2`: HTTP 503, `code=not_ready`, `X-Request-ID: 199`.
+- `/readyz`: HTTP 503, `ready=false`, `database=false`, `ranking=true`.
+- `/healthz`: HTTP 200.
+- `docker compose logs --no-color --no-log-prefix backend`: запись
+  `msg=http request`, `request_id=199`, `path=/v1/me/pairs/u2`, `status=503`.
+
+В этом запросе отказ уже был замечен monitor, поэтому команда остановлена
+проверкой readiness. После запуска БД readiness вернулась к 200,
+выдача снова работала. После пересоздания backend `-verify-saved`
+подтвердил также неизменность xmin строк pairs/matches из отчёта.
 
 Команды повторной проверки:
 
@@ -981,7 +1029,7 @@ go test -race -tags=dbintegration -count=1 ./internal/postgres -v
 | Повторная активация прежнего мэтча | [TestLikeReactivatesMatch](internal/postgres/likes_rules_test.go) |
 | Чтение без записи | [Тесты PairMatched](internal/postgres/pairs_test.go) |
 
-После подключения частей команды дополнительно выполняются отказ и
-восстановление ranking, проверка readiness, пересоздание backend без seed
-и сопоставление одного инцидента по request ID. Их фактические результаты,
-итоговый commit, CI и ссылки на PR/review фиксируются после общего прогона.
+Клиент и LinkUp добавлены в [PR #46](https://github.com/kmradished/GOsapiens/pull/46),
+рекомендации подключены в [PR #48](https://github.com/kmradished/GOsapiens/pull/48).
+Общий прогон выполнен после их слияния и слияния инфраструктуры
+[PR #47](https://github.com/kmradished/GOsapiens/pull/47).
