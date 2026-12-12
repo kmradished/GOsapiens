@@ -207,6 +207,43 @@ func TestRecommendationsCancellationJoinsWorkersBeforeReturning(t *testing.T) {
 	}
 }
 
+func TestRecommendationsDatabaseFailureCancelsOtherBatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ids := recommendationIDs(26)
+	started, stopped := make(chan struct{}), make(chan struct{})
+	source := recommendationSource{
+		ids: ids,
+		batch: func(ctx context.Context, batch []domain.UserID) (map[domain.UserID]domain.Interests, error) {
+			if batch[0] == ids[0] {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				return nil, ctx.Err()
+			}
+			select {
+			case <-started:
+				return nil, domain.ErrDatabaseUnavailable
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	service := application.NewRecommendationService(source, func(context.Context, []rankingclient.Candidate) (rankingclient.Result, error) {
+		t.Fatal("ranking called after database failure")
+		return rankingclient.Result{}, nil
+	}, 2)
+	result, err := service.Recommend(ctx, "actor", application.DiscoveryQuery{Limit: 2})
+	if !errors.Is(err, domain.ErrDatabaseUnavailable) || result.Partial || result.Fallback || len(result.Cards) != 0 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("returned before cancelled batch stopped")
+	}
+}
+
 func recommendationIDs(n int) []domain.UserID {
 	ids := make([]domain.UserID, n)
 	for i := range ids {

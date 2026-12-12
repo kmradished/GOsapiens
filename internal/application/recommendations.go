@@ -53,8 +53,8 @@ func (s *RecommendationService) Recommend(ctx context.Context, actorID domain.Us
 	}
 
 	current := domain.Profile{ID: actorID, Interests: actorInterests}
-	batches := s.prepareBatches(ctx, current, ids, query.Interest)
-	if err := ctx.Err(); err != nil {
+	batches, err := s.prepareBatches(ctx, current, ids, query.Interest)
+	if err != nil {
 		return RecommendationResult{}, err
 	}
 	result := RecommendationResult{Cards: []interests.AnonymousCard{}}
@@ -98,30 +98,37 @@ type recommendationBatch struct {
 	err   error
 }
 
-func (s *RecommendationService) prepareBatches(ctx context.Context, current domain.Profile, ids []domain.UserID, interest string) []recommendationBatch {
+func (s *RecommendationService) prepareBatches(ctx context.Context, current domain.Profile, ids []domain.UserID, interest string) ([]recommendationBatch, error) {
+	batchCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	batches := make([]recommendationBatch, (len(ids)+recommendationBatchSize-1)/recommendationBatchSize)
 	workers := min(s.workers, len(batches))
 	prepare := func(worker int) {
-		for index := worker; index < len(batches) && ctx.Err() == nil; index += workers {
+		for index := worker; index < len(batches) && batchCtx.Err() == nil; index += workers {
 			start := index * recommendationBatchSize
 			end := min(start+recommendationBatchSize, len(ids))
-			batches[index] = s.prepareBatch(ctx, current, ids[start:end], interest)
+			batch := s.prepareBatch(batchCtx, current, ids[start:end], interest)
+			if errors.Is(batch.err, domain.ErrDatabaseUnavailable) {
+				cancel(batch.err)
+				return
+			}
+			batches[index] = batch
 		}
 	}
 	if workers == 1 {
 		prepare(0)
-		return batches
+	} else {
+		var wg sync.WaitGroup
+		for worker := 0; worker < workers; worker++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				prepare(worker)
+			}()
+		}
+		wg.Wait()
 	}
-	var wg sync.WaitGroup
-	for worker := 0; worker < workers; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			prepare(worker)
-		}()
-	}
-	wg.Wait()
-	return batches
+	return batches, context.Cause(batchCtx)
 }
 
 func (s *RecommendationService) prepareBatch(ctx context.Context, current domain.Profile, ids []domain.UserID, interest string) recommendationBatch {

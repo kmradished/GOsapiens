@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/kmradished/GOsapiens/internal/discovery/interests"
 	"github.com/kmradished/GOsapiens/internal/discoveryhttp"
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/rankingclient"
 	"github.com/kmradished/GOsapiens/internal/webserver"
 )
 
@@ -85,5 +87,63 @@ func TestRecommendationsHTTP(t *testing.T) {
 				t.Fatalf("unexpected recommendation DTO: %s", recorder.Body)
 			}
 		})
+	}
+}
+
+func TestRecommendationsHTTPDatabaseFailsAfterWindow(t *testing.T) {
+	for _, workers := range []int{1, 2} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			const path = "/v1/me/recommendations"
+			source := recommendationBatchOutage{firstRead: make(chan struct{})}
+			var ranked bool
+			service := application.NewRecommendationService(source, func(_ context.Context, candidates []rankingclient.Candidate) (rankingclient.Result, error) {
+				ranked = true
+				return rankingclient.Result{IDs: []domain.UserID{candidates[0].ID}}, nil
+			}, workers)
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			get := discoveryhttp.NewGetRecommendationsHandler(service.Recommend, webserver.CurrentUser, logger)
+			handler := webserver.NewHandlerWithRoutes(webserver.Config{CommandTimeout: time.Second}, logger,
+				map[string]http.Handler{"GET " + path: get})
+			request := httptest.NewRequest(http.MethodGet, path+"?interest=Dune", nil)
+			request.Header.Set("X-Demo-User", "u1")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != http.StatusServiceUnavailable || ranked || len(body) != 2 ||
+				string(body["code"]) != `"database_unavailable"` {
+				t.Fatalf("status=%d ranked=%t body=%s", recorder.Code, ranked, recorder.Body)
+			}
+		})
+	}
+}
+
+type recommendationBatchOutage struct {
+	firstRead chan struct{}
+}
+
+func (recommendationBatchOutage) RecommendationWindow(_ context.Context, _ domain.UserID, _ int) (domain.Interests, []domain.UserID, error) {
+	ids := make([]domain.UserID, 26)
+	for i := range ids {
+		ids[i] = domain.UserID(fmt.Sprintf("candidate-%02d", i))
+	}
+	return domain.Interests{Movies: []string{"Dune"}}, ids, nil
+}
+
+func (s recommendationBatchOutage) RecommendationInterests(ctx context.Context, ids []domain.UserID) (map[domain.UserID]domain.Interests, error) {
+	if ids[0] == "candidate-00" {
+		close(s.firstRead)
+		return map[domain.UserID]domain.Interests{
+			ids[0]: {Movies: []string{"Dune"}, Music: []string{}, Books: []string{}},
+		}, nil
+	}
+	select {
+	case <-s.firstRead:
+		return nil, fmt.Errorf("read interests: %w", domain.ErrDatabaseUnavailable)
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
