@@ -44,6 +44,24 @@ if key not in body or body[key] != expected:
 PY
 }
 
+recommendations() {
+  local fallback=$1 offset=$2 expected_ids=$3
+  request 200 GET "/v1/me/recommendations?interest=Dune&limit=2&offset=$offset" u1
+  field fallback "$fallback"
+  field partial false
+  field limit 2
+  field offset "$offset"
+  python3 - "$body" "$expected_ids" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    items = json.load(f)["items"]
+expected = [{"candidate_id": id, "common_movies": ["Dune"], "common_music": [], "common_books": []}
+            for id in json.loads(sys.argv[2])]
+if items != expected:
+    raise SystemExit(f'cards: got {items!r}, expected {expected!r}')
+PY
+}
+
 wait_ready() {
   local status=$1 ranking=${2:-} until=$((SECONDS + 40)) actual
   while (( SECONDS < until )); do
@@ -80,6 +98,8 @@ request 503 GET /v1/me/pairs/u2 u1
 bash scripts/db.sh migrate
 bash scripts/db.sh reset
 wait_ready 200 true
+recommendations false 0 '["u2","u4"]'
+recommendations false 2 '["u5","u6"]'
 
 request 200 PUT /v1/me/likes/u2 u1
 field changed true
@@ -98,10 +118,14 @@ field matched true
 
 docker compose stop ranking
 wait_ready 200 false
+recommendations true 0 '["u4","u5"]'
+recommendations true 2 '["u6"]'
 request 200 GET /v1/me/pairs/u2 u1
 field matched true
 docker compose start ranking
 wait_ready 200 true
+recommendations false 0 '["u4","u5"]'
+recommendations false 2 '["u6"]'
 
 docker compose stop db
 request 503 GET /v1/me/pairs/u2 u1

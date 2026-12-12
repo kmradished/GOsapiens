@@ -13,12 +13,13 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("PROFILE_URL", "http://127.0.0.1:9091")
 	t.Setenv("COMMAND_TIMEOUT", "950ms")
 	t.Setenv("PROFILE_MAX_BYTES", "2048")
+	t.Setenv("RECOMMENDATION_WORKERS", "1")
 	cfg, err := webserver.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Addr != "127.0.0.1:9090" || cfg.ProfileURL != "http://127.0.0.1:9091" ||
-		cfg.CommandTimeout != 950*time.Millisecond || cfg.ProfileMaxBytes != 2048 {
+		cfg.CommandTimeout != 950*time.Millisecond || cfg.ProfileMaxBytes != 2048 || cfg.RecommendationWorkers != 1 {
 		t.Fatalf("environment settings were lost: %+v", cfg)
 	}
 }
@@ -36,6 +37,8 @@ func TestLoadConfigRejectsInvalidSettings(t *testing.T) {
 		{"MAX_QUEUED_REQUESTS", "-1"},
 		{"DB_MAX_CONNS", "0"},
 		{"DB_MAX_CONNS", "2147483648"},
+		{"RECOMMENDATION_WORKERS", "0"},
+		{"RECOMMENDATION_WORKERS", "5"},
 		{"RECOVERY_THRESHOLD", "0"},
 		{"STARTUP_TIMEOUT", "0s"},
 		{"RANKING_TIMEOUT", "0s"},

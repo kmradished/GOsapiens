@@ -21,6 +21,7 @@ import (
 	"github.com/kmradished/GOsapiens/internal/postgres"
 	"github.com/kmradished/GOsapiens/internal/profileapi"
 	"github.com/kmradished/GOsapiens/internal/profilehttp"
+	"github.com/kmradished/GOsapiens/internal/rankingclient"
 	"github.com/kmradished/GOsapiens/internal/webserver"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -68,7 +69,7 @@ func run(logger *slog.Logger) (err error) {
 				return databaseErr, rankingErr
 			}, logger)
 	}()
-	handler := newHandler(cfg, logger, resources.profiles, postgres.New(resources.pool), ready, admission)
+	handler := newHandler(cfg, logger, resources.profiles, postgres.New(resources.pool), resources.recommendationRank, ready, admission)
 	server := webserver.NewHTTPServer(cfg, handler)
 	server.BaseContext = func(net.Listener) context.Context { return work }
 	logger.Info("server started", "address", resources.listener.Addr().String())
@@ -79,11 +80,12 @@ func run(logger *slog.Logger) (err error) {
 }
 
 type resources struct {
-	pool     *pgxpool.Pool
-	ranking  rankingv1.RankingServiceClient
-	profiles *profileapi.Client
-	listener net.Listener
-	cleanup  lifecycle.Cleanup
+	pool               *pgxpool.Pool
+	ranking            rankingv1.RankingServiceClient
+	recommendationRank *rankingclient.Client
+	profiles           *profileapi.Client
+	listener           net.Listener
+	cleanup            lifecycle.Cleanup
 }
 
 func assemble(ctx context.Context, cfg webserver.Config) (_ *resources, err error) {
@@ -112,6 +114,10 @@ func assemble(ctx context.Context, cfg webserver.Config) (_ *resources, err erro
 	}
 	r.cleanup.Add(conn.Close)
 	r.ranking = rankingv1.NewRankingServiceClient(conn)
+	r.recommendationRank, err = rankingclient.NewWithService(r.ranking, cfg.RankingTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("ranking client: %w", err)
+	}
 	r.listener, err = net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen: %w", err)
@@ -130,12 +136,13 @@ func assemble(ctx context.Context, cfg webserver.Config) (_ *resources, err erro
 }
 
 func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.ProfileSource,
-	store *postgres.Store, ready *webserver.Readiness, admission *webserver.Admission,
+	store *postgres.Store, rank *rankingclient.Client, ready *webserver.Readiness, admission *webserver.Admission,
 ) http.Handler {
 	// До транзакции проверяем профили. Блокировку проверяет Store.Like под lockPair.
 	checker := likes.NewService(profiles, nil)
 	like := application.NewServiceWithLikeStore(checker.Check, store)
 	discovery := application.NewDiscoveryServiceWithStore(store, nil)
+	recommendations := application.NewRecommendationService(store, rank.Rank, cfg.RecommendationWorkers)
 
 	putLike := likehttp.NewPutLikeHandler(
 		like.LikeContext, webserver.CurrentUser, webserver.ValidID,
@@ -145,6 +152,7 @@ func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.Profil
 	deleteLike := likehttp.NewDeleteLikeHandler(store.Unlike, webserver.CurrentUser, webserver.ValidID)
 	putBlock := likehttp.NewPutBlockHandler(store.Block, webserver.CurrentUser, webserver.ValidID)
 	getDiscovery := discoveryhttp.NewGetDiscoveryContextHandler(discovery.DiscoverContext, webserver.CurrentUser)
+	getRecommendations := discoveryhttp.NewGetRecommendationsHandler(recommendations.Recommend, webserver.CurrentUser, logger)
 	profile := profilehttp.NewHandler(store, webserver.CurrentUser, webserver.ValidID)
 
 	return webserver.NewManagedHandler(cfg, logger, map[string]http.Handler{
@@ -153,6 +161,7 @@ func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.Profil
 		"GET /v1/me/pairs/{targetID}":    getPair,
 		"PUT /v1/me/blocks/{targetID}":   putBlock,
 		"GET /v1/me/discovery":           getDiscovery,
+		"GET /v1/me/recommendations":     getRecommendations,
 		"GET /v1/profiles/{profileID}":   profile,
 		"PUT /v1/profiles/{profileID}":   profile,
 	}, ready, admission)

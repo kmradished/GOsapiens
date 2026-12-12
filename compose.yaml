@@ -59,6 +59,7 @@ services:
       MAX_ACTIVE_REQUESTS: ${MAX_ACTIVE_REQUESTS:-4}
       MAX_QUEUED_REQUESTS: ${MAX_QUEUED_REQUESTS:-8}
       DB_MAX_CONNS: ${DB_MAX_CONNS:-8}
+      RECOMMENDATION_WORKERS: ${RECOMMENDATION_WORKERS:-2}
     depends_on:
       db:
         condition: service_healthy

@@ -31,6 +31,7 @@ type Config struct {
 	MaxActiveRequests     int
 	MaxQueuedRequests     int
 	DBMaxConns            int
+	RecommendationWorkers int
 }
 
 func LoadConfig() (Config, error) {
@@ -56,6 +57,7 @@ func LoadConfig() (Config, error) {
 		MaxActiveRequests:     4,
 		MaxQueuedRequests:     8,
 		DBMaxConns:            8,
+		RecommendationWorkers: 2,
 	}
 	if value, ok := os.LookupEnv("HTTP_ADDR"); ok {
 		cfg.Addr = value
@@ -113,6 +115,7 @@ func LoadConfig() (Config, error) {
 		{"MAX_ACTIVE_REQUESTS", &cfg.MaxActiveRequests, 1},
 		{"MAX_QUEUED_REQUESTS", &cfg.MaxQueuedRequests, 0},
 		{"DB_MAX_CONNS", &cfg.DBMaxConns, 1},
+		{"RECOMMENDATION_WORKERS", &cfg.RecommendationWorkers, 1},
 	}
 	for _, setting := range integers {
 		if value, ok := os.LookupEnv(setting.name); ok {
@@ -125,6 +128,9 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.DBMaxConns > 1<<31-1 {
 		return Config{}, fmt.Errorf("DB_MAX_CONNS is too large")
+	}
+	if cfg.RecommendationWorkers > 4 {
+		return Config{}, fmt.Errorf("RECOMMENDATION_WORKERS must be between 1 and 4")
 	}
 	if cfg.ReadyTTL <= cfg.ProbeInterval {
 		return Config{}, fmt.Errorf("READY_TTL must be greater than PROBE_INTERVAL")

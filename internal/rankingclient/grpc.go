@@ -39,9 +39,19 @@ func NewGRPC(
 		return nil, fmt.Errorf("create ranking connection: %w", err)
 	}
 
-	service := rankingv1.NewRankingServiceClient(conn)
+	client, err := NewWithService(rankingv1.NewRankingServiceClient(conn), timeout)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &GRPCClient{Client: client, conn: conn}, nil
+}
 
-	client, err := New(func(
+func NewWithService(service rankingv1.RankingServiceClient, timeout time.Duration) (*Client, error) {
+	if service == nil {
+		return nil, ErrInvalidConfig
+	}
+	return New(func(
 		ctx context.Context,
 		candidates []Candidate,
 	) ([]domain.UserID, error) {
@@ -72,12 +82,6 @@ func NewGRPC(
 		}
 		return ids, nil
 	}, timeout)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-
-	return &GRPCClient{Client: client, conn: conn}, nil
 }
 
 func (c *GRPCClient) Close() error {

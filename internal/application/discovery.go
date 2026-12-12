@@ -141,9 +141,7 @@ func discoveryPage(actorID domain.UserID, current domain.Profile, profiles []dom
 	cards := interests.Discover(current, eligibleProfiles)
 	if query.Interest != "" {
 		cards = slices.DeleteFunc(cards, func(card interests.AnonymousCard) bool {
-			return !slices.Contains(card.CommonMovies, query.Interest) &&
-				!slices.Contains(card.CommonMusic, query.Interest) &&
-				!slices.Contains(card.CommonBooks, query.Interest)
+			return !matchesInterest(card, query.Interest)
 		})
 	}
 	if query.Offset >= len(cards) {
