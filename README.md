@@ -45,6 +45,7 @@ PROFILE_URL и RANKING_ADDR. Отсутствующий DATABASE_URL или не
 | MAX_ACTIVE_REQUESTS | 4 | N активных бизнес-запросов на экземпляр |
 | MAX_QUEUED_REQUESTS | 8 | Q ожидающих; допускается 0 |
 | DB_MAX_CONNS | 8 | Отдельный предел пула PostgreSQL |
+| RECOMMENDATION_WORKERS | 2 | W workers чтения признаков; от 1 до 4, 1 — последовательный режим |
 | STARTUP_TIMEOUT | 3s | Начальное подключение к БД |
 | COMMAND_TIMEOUT | 700ms | Общий бюджет запроса, включая очередь |
 | RANKING_ADDR | 127.0.0.1:9091 | В Compose ranking:9091 |
@@ -58,7 +59,8 @@ PROFILE_URL и RANKING_ADDR. Отсутствующий DATABASE_URL или не
 При W workers в одном запросе два активных запроса допускают до 2W задач,
 экземпляр — до NW. При двух репликах лимиты раздельные: 2N активных и 2Q
 ожидающих, до 2NW задач и 16 соединений БД при текущем DB_MAX_CONNS.
-Предел workers задаёт реализация рекомендаций Даши. Пул не заменяет лимит
+Предел W задаётся RECOMMENDATION_WORKERS. Окно рекомендаций ограничено
+100 профилями, размер пакета чтения признаков — 25 ID. Пул не заменяет лимит
 запросов или workers; monitor тоже использует его и имеет свой deadline.
 
 `/healthz` — liveness, всегда 200, пока процесс обслуживает HTTP.
@@ -112,8 +114,10 @@ TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./i
 bash scripts/lr56-smoke.sh
 ```
 
-Smoke создаёт отдельный Compose-проект с новыми volumes и случайными портами.
-На выходе удаляет только собственный стенд. Проверяет пустую БД без схемы,
+Smoke создаёт отдельный Compose-проект с новыми volumes. Backend опубликован
+на `127.0.0.1:18080`, этот порт должен быть свободен. Для остальных сервисов
+Docker назначает случайные порты. На выходе smoke удаляет только собственный
+стенд. Проверяет пустую БД без схемы,
 миграции и фикстуры, создание результата через API, принятие схемы ЛР4 без
 журнала миграций, повтор migrate, отказ/возврат ranking и БД, request ID в логе,
 пересоздание backend без seed и повтор команды. Расхождение завершает сценарий
@@ -134,21 +138,57 @@ Smoke создаёт отдельный Compose-проект с новыми vol
 Владелец — Марго; исправление — RunManaged; повторная проверка —
 TestManagedShutdownWaitsForRPCHandlersAndMonitor.
 
-Клиент Арины и рекомендации Даши отсутствуют в исходном develop этого изменения.
-Сейчас RPC используется monitor. При интеграции клиента и рекомендаций нужно
-использовать одно соединение для probe и рабочего RPC. Этот smoke не заменяет
-полный accept-mvp: HTTP fallback, partial, новый порядок и замеры добавляются
-при общей интеграции. Задачи: Марго #44, Полина #41 (PR #45), Даша #42, Арина #43.
-Ссылки на PR Марго, review, сдаваемый commit и итоговый CI дополняются после
-публикации изменений и общего прогона командой.
+При проверке Compose обнаружена недоступность backend с компьютера при
+работающем сервере внутри контейнера. Владелец — Марго; причина — отсутствующая
+публикация порта backend; исправление — раздел `ports` в `compose.yaml`.
+Повторная проверка `bash scripts/lr56-smoke.sh` завершилась
+`Lifecycle smoke passed`.
 
-Фактические проверки восстановленных изменений 08.12.2026: Linux amd64,
-Go 1.26.11. Build, vet и go test -race -count=1 ./... прошли. Также проверены
-gofmt, bash -n, синтаксис YAML и компиляция тестов с dbintegration без запуска.
-Зависимости использовались в версиях go.mod через временный modfile с локальными
-копиями: доступ к proxy ограничен; go.mod/go.sum проекта не менялись.
-PostgreSQL и Docker в этой среде отсутствуют: реальный dbintegration и Compose
-smoke остаются обязательными прогонами на учебном стенде или в CI.
+### Общая сборка и итоговые результаты ЛР5–6
+
+В `cmd/server` подключены рекомендации Даши и gRPC-клиент Арины. Рабочие RPC
+и monitor используют одно соединение, которое создаётся при запуске и
+закрывается после завершения обработчиков. Monitor выполняет прямой
+`RankingServiceClient.Rank` с пустым запросом. Проверка не проходит через
+обёртку клиента с fallback: её вызов с пустым списком кандидатов пропускает RPC.
+
+Compose smoke проверяет настоящую ручку `/v1/me/recommendations`: карточки,
+порядок страниц и fallback при отказе и восстановлении ranking. Поведение
+partial и отказ БД после чтения окна покрыты тестами сервиса и HTTP-обработчика.
+Измерения последовательного и конкурентного вариантов с параметрами и
+фактическими результатами приведены в разделе «Рекомендации и измерения — Даша».
+
+Полный LinkUp выполнен Ариной 12.12.2026 на общей сборке
+[`3ecb66d`](https://github.com/kmradished/GOsapiens/commit/3ecb66d8ed4f00caeec7364ce5f7205e3f27cd3d).
+Проверены пользовательский сценарий, прежние контракты и режимы Profile API,
+отказы и восстановление ranking и PostgreSQL. После пересоздания backend
+без reset режим `-verify-saved` подтвердил сохранность состояния и версий
+строк, а также единственность мэтча. Для отказа БД сопоставлены HTTP 503,
+readiness и запись лога с request ID `199`. Команды и подробные результаты
+записаны в разделе Арины ниже.
+
+Проверенная версия `develop` с результатами общего прогона —
+[`9be2894ae0741f58a93e40a347677c7d7991111d`](https://github.com/kmradished/GOsapiens/commit/9be2894ae0741f58a93e40a347677c7d7991111d).
+Все три проверки [CI этой версии](https://github.com/kmradished/GOsapiens/actions/runs/48982524449)
+завершились успешно:
+
+| Проверка CI | Подтверждение |
+| --- | --- |
+| Go checks: gofmt, build, test, vet, race | [PASS](https://github.com/kmradished/GOsapiens/actions/runs/48982524449/job/150658470680) |
+| PostgreSQL integration: тесты на настоящей БД с race | [PASS](https://github.com/kmradished/GOsapiens/actions/runs/48982524449/job/150658470880) |
+| Compose lifecycle: сборка контейнеров и smoke | [PASS](https://github.com/kmradished/GOsapiens/actions/runs/48982524449/job/150658470941) |
+
+### Вклад и ревью ЛР5–6
+
+| Доработка | Автор | Задача | PR | Review |
+| --- | --- | --- | --- | --- |
+| gRPC-контракт и сервер ranking | Полина | [#41](https://github.com/kmradished/GOsapiens/issues/41) | [#45](https://github.com/kmradished/GOsapiens/pull/45) | [Даша](https://github.com/kmradished/GOsapiens/pull/45#pullrequestreview-6153094679) |
+| gRPC-клиент, fallback и команда LinkUp | Арина | [#43](https://github.com/kmradished/GOsapiens/issues/43) | [#46](https://github.com/kmradished/GOsapiens/pull/46) | [Полина](https://github.com/kmradished/GOsapiens/pull/46#pullrequestreview-6204530474) |
+| Общий запуск, readiness, лимиты запросов, shutdown и Compose | Марго | [#44](https://github.com/kmradished/GOsapiens/issues/44) | [#47](https://github.com/kmradished/GOsapiens/pull/47) | [Арина](https://github.com/kmradished/GOsapiens/pull/47#pullrequestreview-6259571573) |
+| Рекомендации, workers, общая интеграция и измерения | Даша | [#42](https://github.com/kmradished/GOsapiens/issues/42) | [#48](https://github.com/kmradished/GOsapiens/pull/48) | [Марго](https://github.com/kmradished/GOsapiens/pull/48#pullrequestreview-6313021013) |
+
+Результаты финального прогона Арины добавлены в README
+[коммитом `9be2894`](https://github.com/kmradished/GOsapiens/commit/9be2894ae0741f58a93e40a347677c7d7991111d).
 
 ## PostgreSQL для ЛР4
 
