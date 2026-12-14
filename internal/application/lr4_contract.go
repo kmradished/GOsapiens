@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 
+	"github.com/kmradished/GOsapiens/internal/discovery/interests"
 	"github.com/kmradished/GOsapiens/internal/domain"
 )
 
@@ -28,7 +29,5 @@ type ProfileStore interface {
 }
 
 type DiscoveryStore interface {
-	Profiles(ctx context.Context) ([]domain.Profile, error)
-	LikedIDs(ctx context.Context, actorID domain.UserID) ([]domain.UserID, error)
-	BlockedIDs(ctx context.Context, actorID domain.UserID) ([]domain.UserID, error)
+	DiscoveryPage(ctx context.Context, actorID domain.UserID, query DiscoveryQuery, excludedIDs []domain.UserID) ([]interests.AnonymousCard, error)
 }
