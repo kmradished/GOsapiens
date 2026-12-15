@@ -126,6 +126,52 @@ func TestGRPCSuccessfulResponseAndRequestFields(t *testing.T) {
 	}
 }
 
+func TestGRPCPreservesServerOrderAcrossRecovery(t *testing.T) {
+	var unavailable atomic.Bool
+	service := responseServer{
+		rank: func(context.Context, *rankingv1.RankRequest) (*rankingv1.RankResponse, error) {
+			if unavailable.Load() {
+				return nil, status.Error(codes.Unavailable, "ranking unavailable")
+			}
+			return &rankingv1.RankResponse{CandidateIds: []string{"u2", "u3", "u10"}}, nil
+		},
+	}
+	client, dials := newTestGRPCClient(t, service, 5*time.Second)
+	input := sampleCandidates()
+	before := append([]Candidate(nil), input...)
+	for _, step := range []struct {
+		name     string
+		fallback bool
+		want     []domain.UserID
+	}{
+		{"server_order", false, []domain.UserID{"u2", "u3", "u10"}},
+		{"fallback_order", true, []domain.UserID{"u3", "u10", "u2"}},
+		{"server_order_after_recovery", false, []domain.UserID{"u2", "u3", "u10"}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			unavailable.Store(step.fallback)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got, err := client.Rank(ctx, input)
+			if err != nil || got.Fallback != step.fallback || !slices.Equal(got.IDs, step.want) {
+				t.Fatalf("got %+v, err %v; want IDs %v, fallback=%v", got, err, step.want, step.fallback)
+			}
+			if step.fallback && status.Code(got.FallbackCause) != codes.Unavailable {
+				t.Fatalf("fallback cause = %v, want Unavailable", got.FallbackCause)
+			}
+			if !step.fallback && got.FallbackCause != nil {
+				t.Fatalf("successful RPC has fallback cause: %v", got.FallbackCause)
+			}
+			if !slices.Equal(input, before) {
+				t.Fatal("ranking changed input candidates")
+			}
+		})
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("got %d connections, want 1", got)
+	}
+}
+
 func TestGRPCCorruptedResponseUsesFallback(t *testing.T) {
 	tests := []struct {
 		name string
