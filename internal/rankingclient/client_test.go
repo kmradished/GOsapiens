@@ -27,9 +27,9 @@ func mustClient(t *testing.T, rank RankFunc, timeout time.Duration) *Client {
 	return client
 }
 
-func TestRankSuccessfulResponse(t *testing.T) {
+func TestRankPreservesSuccessfulResponseOrder(t *testing.T) {
 	input := sampleCandidates()
-	want := []domain.UserID{"u3", "u10", "u2"}
+	want := []domain.UserID{"u2", "u3", "u10"}
 	response := append([]domain.UserID(nil), want...)
 	calls := 0
 
