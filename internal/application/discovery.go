@@ -87,42 +87,23 @@ func (s *DiscoveryService) DiscoverContext(ctx context.Context, actorID domain.U
 }
 
 func (s *DiscoveryService) discoverFromStore(ctx context.Context, actorID domain.UserID, query DiscoveryQuery) ([]interests.AnonymousCard, error) {
-	profiles, err := s.store.Profiles(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list discovery profiles: %w", err)
-	}
-	var current domain.Profile
-	found := false
-	for _, profile := range profiles {
-		if profile.ID == actorID {
-			current, found = profile, true
-			break
-		}
-	}
-	if !found {
-		return nil, domain.ErrProfileNotFound
-	}
-	blocked, err := s.store.BlockedIDs(ctx, actorID)
-	if err != nil {
-		return nil, fmt.Errorf("get discovery blocks: %w", err)
-	}
-	liked, err := s.store.LikedIDs(ctx, actorID)
-	if err != nil {
-		return nil, fmt.Errorf("get discovery likes: %w", err)
-	}
-	var viewed, reacted []domain.UserID
+	var excludedIDs []domain.UserID
 	if s.exclusions != nil {
-		viewed, err = s.exclusions.ViewedIDs(actorID)
+		viewed, err := s.exclusions.ViewedIDs(actorID)
 		if err != nil {
 			return nil, fmt.Errorf("get discovery views: %w", err)
 		}
-		reacted, err = s.exclusions.ReactedIDs(actorID)
+		reacted, err := s.exclusions.ReactedIDs(actorID)
 		if err != nil {
 			return nil, fmt.Errorf("get discovery reactions: %w", err)
 		}
+		excludedIDs = append(slices.Clip(viewed), reacted...)
 	}
-	allReactions := append(slices.Clip(reacted), liked...)
-	return discoveryPage(actorID, current, profiles, blocked, viewed, allReactions, query), nil
+	cards, err := s.store.DiscoveryPage(ctx, actorID, query, excludedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read discovery page: %w", err)
+	}
+	return cards, nil
 }
 
 func discoveryPage(actorID domain.UserID, current domain.Profile, profiles []domain.Profile, blocked, viewed, allReactions []domain.UserID, query DiscoveryQuery) []interests.AnonymousCard {

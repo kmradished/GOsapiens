@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/discovery/available"
 	"github.com/kmradished/GOsapiens/internal/discoveryhttp"
@@ -146,4 +149,94 @@ func TestDiscoveryUsesCurrentDatabaseState(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"items":[]`) {
 		t.Fatalf("empty page: %d %s", response.Code, response.Body)
 	}
+}
+
+func TestDiscoveryReadsOnlyTheRequestedPage(t *testing.T) {
+	store := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_, err := store.Pool.Exec(ctx, `
+		TRUNCATE matches, pairs, profiles;
+		INSERT INTO profiles (id, name, position, movies, music, books) VALUES
+		    ('actor', 'Actor', 1, ARRAY['Solaris','Dune','Solaris'], ARRAY['Bowie'], ARRAY['Roadside Picnic']),
+		    ('a-liked', 'Private', 122, ARRAY['Dune'], '{}', '{}'),
+		    ('z-first', 'Private', 123, ARRAY['Dune','Solaris','Dune'], ARRAY['Bowie'], '{}'),
+		    ('viewed', 'Private', 124, ARRAY['Dune'], '{}', '{}'),
+		    ('reacted', 'Private', 125, ARRAY['Dune'], '{}', '{}'),
+		    ('a-second', 'Private', 126, ARRAY['Dune'], '{}', '{}'),
+		    ('book-only', 'Private', 127, '{}', '{}', ARRAY['Roadside Picnic']);
+		INSERT INTO profiles (id, name, position, movies)
+		SELECT 'filler-' || i, 'Private', i + 1, ARRAY['Bowie']
+		FROM generate_series(1, 120) AS filler(i);
+		INSERT INTO pairs (left_id, right_id, left_liked, right_liked) VALUES
+		    ('a-liked', 'actor', false, true),
+		    ('a-second', 'actor', true, false)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trace := &discoveryPageTrace{}
+	cfg := store.Pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exclusions := available.NewMemoryExclusions(nil,
+		[]domain.View{{ViewerID: "actor", CandidateID: "viewed"}},
+		[]domain.Reaction{{SenderID: "actor", ReceiverID: "reacted", Kind: domain.ReactionDislike}})
+	service := application.NewDiscoveryServiceWithStore(New(pool), exclusions)
+	for _, tc := range []struct {
+		name, interest string
+		offset         int
+		id             domain.UserID
+		commonMovies   []string
+	}{
+		{"first by position with deduplicated interests", "Dune", 0, "z-first", []string{"Solaris", "Dune"}},
+		{"second after excluding views and reactions", "Dune", 1, "a-second", []string{"Dune"}},
+		{"same interest category", "Bowie", 0, "z-first", []string{"Solaris", "Dune"}},
+		{"any common interest", "", 2, "book-only", []string{}},
+		{"past end", "Dune", math.MaxInt, "", nil},
+		{"interest not representable in PostgreSQL", "Dune\x00", 0, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*trace = discoveryPageTrace{}
+			cards, err := service.DiscoverContext(ctx, "actor", application.DiscoveryQuery{
+				Interest: tc.interest, Limit: 1, Offset: tc.offset,
+			})
+			if err != nil || cards == nil {
+				t.Fatalf("discovery page = %+v, %v", cards, err)
+			}
+			if trace.queries != 1 || trace.rows != int64(1+len(cards)) {
+				t.Fatalf("expected one query and one actor row plus page, got queries=%d rows=%d cards=%v", trace.queries, trace.rows, cards)
+			}
+			if tc.id == "" {
+				if len(cards) != 0 {
+					t.Fatalf("expected an empty page, got %+v", cards)
+				}
+				return
+			}
+			if len(cards) != 1 || cards[0].CandidateID != tc.id || !slices.Equal(cards[0].CommonMovies, tc.commonMovies) {
+				t.Fatalf("wrong page: %+v", cards)
+			}
+		})
+	}
+}
+
+type discoveryPageTrace struct {
+	queries int
+	rows    int64
+}
+
+func (t *discoveryPageTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	t.queries++
+	return ctx
+}
+
+func (t *discoveryPageTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	t.rows += data.CommandTag.RowsAffected()
 }
