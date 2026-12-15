@@ -1075,3 +1075,76 @@ go test -race -tags=dbintegration -count=1 ./internal/postgres -v
 рекомендации подключены в [PR #48](https://github.com/kmradished/GOsapiens/pull/48).
 Общий прогон выполнен после их слияния и слияния инфраструктуры
 [PR #47](https://github.com/kmradished/GOsapiens/pull/47).
+
+### Повторная проверка после исправлений, 15.12.2026
+
+Проверена совместная сборка: `develop` на `80d8d67` с исправлением discovery
+из [PR #53](https://github.com/kmradished/GOsapiens/pull/53), затем изменения
+Полины из [PR #54](https://github.com/kmradished/GOsapiens/pull/54) до commit
+`9f4df2f49ae106a9abf439bf6f37de1861be7ef0`. PR #54 нужно объединить перед PR
+с результатами этой проверки.
+
+Сервер и fallback используют `internal/rankingorder`: сумма трёх счётчиков
+по убыванию, при равенстве — ID по возрастанию. Успешный ответ RPC клиент
+не пересортировывает. Тест `TestGRPCPreservesServerOrderAcrossRecovery`
+проверяет это через настоящий RPC: сервер возвращает `[u2, u3, u10]`,
+при недоступности используется fallback `[u3, u10, u2]`, после восстановления
+снова возвращается `[u2, u3, u10]`. Соединение остаётся одним, входные
+кандидаты не меняются, причина fallback сохраняется.
+
+Для отдельного стенда использованы следующие настройки:
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "gosapiens-arina-lr56-recheck"
+$env:DB_PORT = "55436"
+$env:BACKEND_PORT = "18084"
+$env:PROFILE_PORT = "18085"
+$env:RANKING_PORT = "19094"
+$env:DATABASE_URL = "postgres://gosapiens:gosapiens@127.0.0.1:55436/gosapiens?sslmode=disable"
+$env:TEST_DATABASE_URL = $env:DATABASE_URL
+$env:APP_URL = "http://127.0.0.1:18084"
+$env:PROFILE_URL = "http://127.0.0.1:18085"
+$report = Join-Path $env:TEMP "gosapiens-linkup-recheck.json"
+```
+
+Запуск и подготовка новой тестовой БД:
+
+```powershell
+docker compose up -d --build db ranking backend
+& "C:\Program Files\Git\bin\bash.exe" scripts/db.sh migrate
+& "C:\Program Files\Git\bin\bash.exe" scripts/db.sh reset
+```
+
+После готовности `/readyz` выполнен `go run ./cmd/linkup-check -report $report`.
+Затем по очереди остановлены и запущены ranking и БД командами
+`docker compose stop ranking`, `docker compose start ranking`,
+`docker compose stop db`, `docker compose start db`.
+Между шагами проверены `/healthz`, `/readyz`, рекомендации и GET пары.
+После восстановления выполнены
+`docker compose up -d --no-deps --force-recreate backend` и
+`go run ./cmd/linkup-check -verify-saved -report $report`.
+После первого LinkUp reset больше не выполнялся.
+
+| Проверка | Фактический результат |
+| --- | --- |
+| LinkUp на настоящих сервисах | Код 0, `LinkUp passed`; ID из выдачи: u1 → u2, устаревшая рекомендация — u4 |
+| Повторы, взаимность, отзыв и блокировка | Прошли проверки HTTP и состояния БД; повтор не меняет строки |
+| Прежние ошибки API и режимы Profile API | Прошли, после восстановления Profile API Like снова успешен |
+| Ranking остановлен | Рекомендации: 200, `[u5, u6]`, fallback=true, partial=false; readiness: 200, ranking=false |
+| Ranking снова запущен | Рекомендации: 200, те же карточки, fallback=false, partial=false |
+| БД остановлена | GET пары: 503 not_ready; readiness: 503, database=false; healthz: 200 |
+| БД снова запущена | Readiness и рекомендации: 200; fallback=false, partial=false |
+| Backend пересоздан без сброса БД | `Checkpoint verified`; состояние и xmin совпали с отчётом, контейнер БД прежний |
+| Проверка matches после пересоздания | u1/u2: одна запись, active=false; u1/u4: записей нет |
+
+Инцидент БД: 15.12.2026 14:40:11 МСК. Ответ GET `/v1/me/pairs/u2`
+содержал `X-Request-ID: 171` и HTTP 503. В логах backend найдена запись
+`msg=http request`, `request_id=171`, `status=503` для того же пути.
+В этот момент `/readyz` вернул `ready=false`, `database=false`, `ranking=true`.
+
+На этой сборке прошли `go test -count=1 -timeout=90s ./...`, `go vet ./...`
+и race-тесты ranking, rankingclient, linkupcheck, application, discoveryhttp
+и webserver. Также прошёл
+`go test -race -tags=dbintegration -count=1 -timeout=90s ./internal/postgres ./cmd/server`
+на настоящей PostgreSQL, включая исправленную выборку discovery.
+Результаты относятся к новой проверке, а не к прогону 12 декабря.
