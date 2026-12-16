@@ -11,15 +11,10 @@ func (s *Store) RecommendationWindow(ctx context.Context, actorID domain.UserID,
 	rows, err := s.Pool.Query(ctx, `
 		WITH actor AS (
 			SELECT id, movies, music, books FROM profiles WHERE id = $1
-		), catalog_window AS (
-			SELECT id, position, active FROM profiles
-			WHERE id <> $1
-			ORDER BY position, id
-			LIMIT $2
-		), eligible AS (
+		), candidate_window AS (
 			SELECT p.id, p.position
-			FROM catalog_window p CROSS JOIN actor a
-			WHERE p.active
+			FROM profiles p CROSS JOIN actor a
+			WHERE p.id <> a.id AND p.active
 			  AND NOT EXISTS (
 			    SELECT 1 FROM pairs x
 			    WHERE x.left_id = LEAST(a.id, p.id) AND x.right_id = GREATEST(a.id, p.id)
@@ -27,10 +22,12 @@ func (s *Store) RecommendationWindow(ctx context.Context, actorID domain.UserID,
 			           OR (x.left_id = a.id AND x.left_liked)
 			           OR (x.right_id = a.id AND x.right_liked))
 			  )
+			ORDER BY p.position, p.id
+			LIMIT $2
 		)
 		SELECT id, 0 AS position, movies, music, books FROM actor
 		UNION ALL
-		SELECT id, position, NULL::text[], NULL::text[], NULL::text[] FROM eligible
+		SELECT id, position, NULL::text[], NULL::text[], NULL::text[] FROM candidate_window
 		ORDER BY position`, actorID, limit)
 	if err != nil {
 		return domain.Interests{}, nil, classify(err)
