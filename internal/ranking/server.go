@@ -1,12 +1,11 @@
 package ranking
 
 import (
-	"cmp"
 	"context"
-	"slices"
 	"strings"
 
 	rankingv1 "github.com/kmradished/GOsapiens/api/ranking/v1"
+	"github.com/kmradished/GOsapiens/internal/rankingorder"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -15,11 +14,6 @@ const maxCandidates = 100
 
 type Server struct {
 	rankingv1.UnimplementedRankingServiceServer
-}
-
-type scoredCandidate struct {
-	id    string
-	score int64
 }
 
 func (Server) Rank(ctx context.Context, req *rankingv1.RankRequest) (*rankingv1.RankResponse, error) {
@@ -32,7 +26,7 @@ func (Server) Rank(ctx context.Context, req *rankingv1.RankRequest) (*rankingv1.
 		return nil, status.Errorf(codes.InvalidArgument, "at most %d candidates are allowed", maxCandidates)
 	}
 
-	scored := make([]scoredCandidate, 0, len(candidates))
+	scored := make([]rankingorder.Candidate, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))
 	for i, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -55,22 +49,14 @@ func (Server) Rank(ctx context.Context, req *rankingv1.RankRequest) (*rankingv1.
 			return nil, status.Errorf(codes.InvalidArgument, "candidates[%d]: counts must be non-negative", i)
 		}
 
-		scored = append(scored, scoredCandidate{
-			id:    id,
-			score: int64(movies) + int64(music) + int64(books),
-		})
+		scored = append(scored, rankingorder.NewCandidate(id, movies, music, books))
 	}
 
-	slices.SortFunc(scored, func(a, b scoredCandidate) int {
-		if a.score != b.score {
-			return cmp.Compare(b.score, a.score)
-		}
-		return cmp.Compare(a.id, b.id)
-	})
+	rankingorder.Sort(scored)
 
 	ids := make([]string, len(scored))
 	for i, candidate := range scored {
-		ids[i] = candidate.id
+		ids[i] = candidate.ID
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/rankingorder"
 )
 
 var (
@@ -140,24 +140,16 @@ func isPermutation(candidates []Candidate, ids []domain.UserID) bool {
 }
 
 func localOrder(candidates []Candidate) []domain.UserID {
-	ordered := append([]Candidate(nil), candidates...)
-	sort.Slice(ordered, func(i, j int) bool {
-		left, right := score(ordered[i]), score(ordered[j])
-		if left != right {
-			return left > right
-		}
-		return ordered[i].ID < ordered[j].ID
-	})
+	ordered := make([]rankingorder.Candidate, len(candidates))
+	for i, candidate := range candidates {
+		ordered[i] = rankingorder.NewCandidate(string(candidate.ID),
+			candidate.CommonMoviesCount, candidate.CommonMusicCount, candidate.CommonBooksCount)
+	}
+	rankingorder.Sort(ordered)
 
 	ids := make([]domain.UserID, len(ordered))
 	for i, candidate := range ordered {
-		ids[i] = candidate.ID
+		ids[i] = domain.UserID(candidate.ID)
 	}
 	return ids
-}
-
-func score(candidate Candidate) int64 {
-	return int64(candidate.CommonMoviesCount) +
-		int64(candidate.CommonMusicCount) +
-		int64(candidate.CommonBooksCount)
 }
