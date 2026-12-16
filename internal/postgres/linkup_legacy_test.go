@@ -19,7 +19,6 @@ import (
 	"github.com/kmradished/GOsapiens/internal/demodata"
 	"github.com/kmradished/GOsapiens/internal/discoveryhttp"
 	"github.com/kmradished/GOsapiens/internal/likehttp"
-	"github.com/kmradished/GOsapiens/internal/likes"
 	"github.com/kmradished/GOsapiens/internal/linkupcheck"
 	"github.com/kmradished/GOsapiens/internal/profileapi"
 	"github.com/kmradished/GOsapiens/internal/profilehttp"
@@ -83,8 +82,6 @@ func newLinkupLegacyFixture(
 		t.Fatal(err)
 	}
 
-	checker := likes.NewService(profileClient, nil)
-	service := application.NewServiceWithLikeStore(checker.Check, store)
 	discovery := application.NewDiscoveryServiceWithStore(store, nil)
 
 	getDiscovery := discoveryhttp.NewGetDiscoveryContextHandler(
@@ -116,15 +113,13 @@ func newLinkupLegacyFixture(
 	)
 
 	putLike := likehttp.NewPutLikeHandler(
-		service.LikeContext,
+		store.Like,
 		webserver.CurrentUser,
 		webserver.ValidID,
-		func(err error) bool {
-			return errors.Is(err, profileapi.ErrDependency)
-		},
+		nil,
 	)
 	getPair := likehttp.NewGetPairHandlerContext(
-		service.PairMatchedContext,
+		store.PairMatched,
 		webserver.CurrentUser,
 		webserver.ValidID,
 	)

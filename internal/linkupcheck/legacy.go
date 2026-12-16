@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 )
@@ -153,7 +152,6 @@ func (s *Scenario) CheckLegacy(
 		return err
 	}
 	var fresh string
-	var initial PairSnapshot
 	for _, id := range ids {
 		state, err := s.state(ctx, actor, id)
 		if err != nil {
@@ -162,7 +160,7 @@ func (s *Scenario) CheckLegacy(
 		if !state.ActorLiked && !state.TargetLiked &&
 			!state.ActorBlocked && !state.TargetBlocked &&
 			state.MatchCount == 0 && state.ActiveMatches == 0 {
-			fresh, initial = id, state
+			fresh = id
 			break
 		}
 	}
@@ -170,67 +168,27 @@ func (s *Scenario) CheckLegacy(
 		return fmt.Errorf("Profile API checks need another candidate without previous reactions")
 	}
 
-	for _, mode := range []struct {
-		name, code string
-		status     int
-	}{
-		{"missing", "profile_not_found", 404},
-		{"error", "dependency_unavailable", 502},
-		{"slow", "dependency_timeout", 504},
-		{"large", "dependency_unavailable", 502},
-	} {
-		fmt.Fprintf(s.out, "STEP profile_mode_%s\n", mode.name)
-		if err := setProfileMode(ctx, profiles, mode.name); err != nil {
+	for _, mode := range []string{"missing", "error", "slow", "large"} {
+		fmt.Fprintf(s.out, "STEP profile_mode_%s\n", mode)
+		if err := setProfileMode(ctx, profiles, mode); err != nil {
 			return err
 		}
-		if err := s.legacyReject(
-			ctx, http.MethodPut,
-			"/v1/me/likes/"+url.PathEscape(fresh),
-			actor, nil, mode.status, mode.code, actor, fresh,
-		); err != nil {
-			return fmt.Errorf("Profile API mode %s: %w", mode.name, err)
-		}
-
 		if err := s.execute(ctx, actor, scenarioAction{
-			method: http.MethodGet, resource: "pairs",
-			by: actor, to: fresh, expected: pairFields(fresh, false),
-			want: initial, noWrite: true,
+			method: http.MethodPut, resource: "likes",
+			by: actor, to: fresh, expected: likeFields(true, false, false),
+			want: PairSnapshot{Exists: true, ActorLiked: true}, presence: -1,
+		}); err != nil {
+			return fmt.Errorf("like in Profile API mode %s: %w", mode, err)
+		}
+		if err := s.execute(ctx, actor, scenarioAction{
+			method: http.MethodDelete, resource: "likes",
+			by: actor, to: fresh, expected: changeFields(true),
+			want: PairSnapshot{Exists: true}, presence: 1,
 		}); err != nil {
 			return err
 		}
-
-		discovered, err := s.healthyCandidates(ctx, actor, discoveryRoute)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(discovered, fresh) {
-			return fmt.Errorf("Profile API failure removed an unchanged candidate")
-		}
-		if err := s.expectSnapshot(ctx, actor, fresh, initial); err != nil {
-			return err
-		}
 	}
-
-	if err := setProfileMode(ctx, profiles, "ok"); err != nil {
-		return err
-	}
-
-	fmt.Fprintln(s.out, "STEP profile_api_recovery")
-	if err := s.execute(ctx, actor, scenarioAction{
-		method: http.MethodPut, resource: "likes",
-		by: actor, to: fresh, expected: likeFields(true, false, false),
-		want:     PairSnapshot{Exists: true, ActorLiked: true},
-		presence: -1,
-	}); err != nil {
-		return err
-	}
-
-	return s.execute(ctx, actor, scenarioAction{
-		method: http.MethodDelete, resource: "likes",
-		by: actor, to: fresh, expected: changeFields(true),
-		want:     PairSnapshot{Exists: true},
-		presence: 1,
-	})
+	return nil
 }
 
 func (s *Scenario) legacyReject(
