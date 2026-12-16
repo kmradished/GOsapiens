@@ -14,6 +14,9 @@ func (s *Store) Like(
 	ctx context.Context,
 	actorID, targetID domain.UserID,
 ) (domain.LikeDecision, error) {
+	if actorID != "" && actorID == targetID {
+		return domain.LikeDecision{}, domain.ErrSelfLike
+	}
 	key, err := domain.NewPairKey(actorID, targetID)
 	if err != nil {
 		return domain.LikeDecision{}, err
@@ -30,6 +33,26 @@ func (s *Store) Like(
 	row, err := lockPair(ctx, tx, key)
 	if err != nil {
 		return domain.LikeDecision{}, fmt.Errorf("lock like pair: %w", err)
+	}
+	// FOR SHARE удерживает состояние обоих профилей до завершения лайка.
+	var count int
+	var active bool
+	err = tx.QueryRow(ctx, `
+		SELECT count(*), COALESCE(bool_and(active), false)
+		FROM (
+			SELECT active FROM profiles
+			WHERE id IN ($1, $2)
+			ORDER BY id
+			FOR SHARE
+		) AS participants`, key.LeftID, key.RightID).Scan(&count, &active)
+	if err != nil {
+		return domain.LikeDecision{}, fmt.Errorf("read like profiles: %w", classify(err))
+	}
+	if count != 2 {
+		return domain.LikeDecision{}, domain.ErrProfileNotFound
+	}
+	if !active {
+		return domain.LikeDecision{}, domain.ErrInactiveProfile
 	}
 	if row.LeftBlocked || row.RightBlocked {
 		return domain.LikeDecision{}, domain.ErrBlocked

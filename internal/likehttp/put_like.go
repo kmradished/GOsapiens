@@ -64,6 +64,15 @@ func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(
 		return
 	}
 
+	if errors.Is(err, domain.ErrSelfLike) {
+		writeError(w, http.StatusConflict, "self_like", "Cannot like your own profile")
+		return
+	}
+	if errors.Is(err, domain.ErrInactiveProfile) {
+		writeError(w, http.StatusConflict, "inactive_profile", "Profile is inactive")
+		return
+	}
+
 	var denied *application.LikeDeniedError
 	if errors.As(err, &denied) {
 		switch denied.Reason {
@@ -91,7 +100,7 @@ func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(
 		return
 	}
 
-	if isDependencyError(err) {
+	if isDependencyError != nil && isDependencyError(err) {
 		var networkErr net.Error
 		if errors.Is(err, context.DeadlineExceeded) ||
 			(errors.As(err, &networkErr) && networkErr.Timeout()) {
