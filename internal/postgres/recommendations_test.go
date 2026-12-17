@@ -38,7 +38,7 @@ func TestRecommendationWindowAndPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ids, err := s.RecommendationWindow(ctx, "actor", 7)
+	_, ids, err := s.RecommendationWindow(ctx, "actor", 3)
 	if err != nil || !slices.Equal(ids, []domain.UserID{"11", "12", "13"}) {
 		t.Fatalf("window=%v err=%v", ids, err)
 	}
@@ -88,7 +88,42 @@ func TestRecommendationWindowAndPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, ids, err = s.RecommendationWindow(ctx, "actor", application.RecommendationWindow)
-	if err != nil || len(ids) != 96 || ids[0] != "11" || ids[95] != "candidate-92" {
+	if err != nil || len(ids) != 100 || ids[0] != "11" || ids[99] != "candidate-96" {
 		t.Fatalf("bounded window=%v err=%v", ids, err)
+	}
+}
+
+func TestRecommendationsSkipUnavailableProfilesBeforeLimit(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := s.Pool.Exec(ctx, `
+		TRUNCATE matches, pairs, profiles;
+		INSERT INTO profiles (id, name, movies, position)
+		VALUES ('actor', 'Actor', ARRAY['Dune'], 1);
+		INSERT INTO profiles (id, name, active, movies, position)
+		SELECT 'candidate-' || i, 'Candidate', i > 25, ARRAY['Dune'], i + 1
+		FROM generate_series(1, 101) AS numbers(i);
+		INSERT INTO pairs (left_id, right_id, left_liked, left_blocked, right_blocked)
+		SELECT 'actor', 'candidate-' || i, i > 75, i BETWEEN 51 AND 75, i BETWEEN 26 AND 50
+		FROM generate_series(26, 100) AS numbers(i);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const firstEligible = domain.UserID("candidate-101")
+	ranked := false
+	rank := func(_ context.Context, candidates []rankingclient.Candidate) (rankingclient.Result, error) {
+		ranked = true
+		want := []rankingclient.Candidate{{ID: firstEligible, CommonMoviesCount: 1}}
+		if !slices.Equal(candidates, want) {
+			t.Fatalf("ranking input=%+v want=%+v", candidates, want)
+		}
+		return rankingclient.Result{IDs: []domain.UserID{firstEligible}}, nil
+	}
+	service := application.NewRecommendationService(s, rank, 2)
+	result, err := service.Recommend(ctx, "actor", application.DiscoveryQuery{Interest: "Dune", Limit: 1})
+	if err != nil || !ranked || result.Partial || result.Fallback || len(result.Cards) != 1 || result.Cards[0].CandidateID != firstEligible {
+		t.Fatalf("first eligible candidate = %+v, ranked=%t, err=%v", result, ranked, err)
 	}
 }
