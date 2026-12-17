@@ -16,8 +16,10 @@
 Интерфейсы и точные сигнатуры находятся в `internal/application/lr4_contract.go`.
 Результаты команд — в `internal/domain/lr4.go`; существующие `PairKey`,
 `PairState` и `LikeDecision` сохраняются.
-Каждая операция принимает request context. `Store.Like` проверяет наличие и
-активность обоих профилей в PostgreSQL в транзакции записи.
+Каждая операция принимает request context. Для Like application сначала
+вызывает проверку профилей через Profile API, затем `Store.Like`, который
+повторно проверяет профили под блокировками в транзакции.
+Отказы Profile API сохраняют коды ЛР3. Другие операции внешнюю сеть не вызывают.
 
 В начале каждая может писать обработчики и application-код с небольшой
 fake-реализацией своего интерфейса. Итоговые проверки транзакций выполняются
@@ -42,8 +44,9 @@ fake-реализацией своего интерфейса. Итоговые 
 его значение пока не редактируется. Поля `active`, интересы, фото и position
 задаются фикстурами и в этой работе не изменяются.
 
-PostgreSQL определяет наличие и активность профилей для лайков и выдачи.
-Выдача читает профили из БД в порядке position.
+Profile API читает id и active из той же PostgreSQL, что и backend.
+Режимы missing, error, slow и large демонстрируют отказы зависимости без
+изменения профилей или реакций в БД. Выдача читает профили из БД в порядке position.
 
 ## Инварианты и транзакции
 
@@ -65,8 +68,8 @@ FK/UNIQUE/CHECK дополняют этот протокол, но не пров
 как защита: `lockPair` создаёт сам ресурс. Ни одна команда пары не изменяет
 строку профиля. Удаление профилей и снятие блокировок не входят в этот контракт.
 
-Like после захвата пары читает оба профиля с `FOR SHARE`, чтобы удержать
-их активность до завершения транзакции. Все SQL внутри команды используют tx, включая вложенные
+HTTP-проверка выполняется до BeginTx. После захвата пары Like читает оба
+профиля с FOR SHARE и удерживает их активность до завершения транзакции. Все SQL внутри команды используют tx, включая вложенные
 функции. При технической ошибке результат команды нулевой, причина обёрнута
 через `%w`. У всех запросов есть ограниченный context; rollback использует
 отдельный context с пределом 2s. Пул допускает 8 соединений.
@@ -143,13 +146,14 @@ RETURNING version. Даже сохранение тех же значений у
 | Причина | HTTP | code / ошибка Go |
 | --- | --- | --- |
 | Плохой заголовок, ID, query, body | 400 | Прежние invalid_demo_user / invalid_id / invalid_query / invalid_body |
-| Like самому себе | 409 | self_like / domain.ErrSelfLike |
+| Like самому себе | 409 | self_like / LikeDeniedError или domain.ErrSelfLike |
 | Block/Unlike/чтение пары с собой | 400 | invalid_id / domain.ErrInvalidPair |
-| Неактивный профиль для Like | 409 | inactive_profile / domain.ErrInactiveProfile |
+| Неактивный профиль для Like | 409 | inactive_profile / LikeDeniedError или domain.ErrInactiveProfile |
 | Нет профиля для команды или редактора | 404 | profile_not_found / domain.ErrProfileNotFound |
 | Чужой профиль в редакторе | 403 | forbidden / domain.ErrForbidden |
 | Блокировка пары для Like | 403 | blocked / domain.ErrBlocked |
 | Старая версия | 409 | version_conflict / domain.ErrVersionConflict |
+| Отказ/таймаут Profile API | 502 / 504 | dependency_unavailable / dependency_timeout |
 | Бюджет ожидания БД истёк | 504 | database_timeout / context.DeadlineExceeded |
 | Deadlock или serialization failure | 503 | transaction_retryable / domain.ErrTransactionRetryable |
 | Нет подтверждения Commit | 503 | commit_unconfirmed / domain.ErrCommitUnconfirmed |
@@ -179,7 +183,7 @@ Like/Block; встречный Like/Unlike. Проверяются ответы,
 
 Общая сборка Марго подключает один Store к серверу и выдаче, использует
 `DATABASE_URL` и закрывает пул после остановки.
-Проверяем HTTP-сценарий, работу лайков при сбоях Profile API, сохранность результата
+Проверяем прежний HTTP-сценарий, отказы Profile API, сохранность результата
 после перезапуска и работу двух экземпляров на одной БД.
 
 Каждая работа идёт отдельным PR в develop. Review: Полина → Арина,
