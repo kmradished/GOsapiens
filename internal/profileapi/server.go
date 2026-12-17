@@ -1,7 +1,9 @@
 package profileapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,20 +15,31 @@ import (
 )
 
 type Server struct {
-	profiles  map[domain.UserID]profileResponse
+	get       func(context.Context, domain.UserID) (domain.Profile, error)
 	mode      atomic.Value
 	slowDelay time.Duration
 	largeBody string
 }
 
 func NewServer(profiles []domain.Profile, slowDelay time.Duration, largeBytes int) *Server {
+	byID := make(map[domain.UserID]domain.Profile, len(profiles))
+	for _, profile := range profiles {
+		byID[profile.ID] = profile
+	}
+	return NewServerWithSource(func(_ context.Context, id domain.UserID) (domain.Profile, error) {
+		profile, found := byID[id]
+		if !found {
+			return domain.Profile{}, domain.ErrProfileNotFound
+		}
+		return profile, nil
+	}, slowDelay, largeBytes)
+}
+
+func NewServerWithSource(get func(context.Context, domain.UserID) (domain.Profile, error), slowDelay time.Duration, largeBytes int) *Server {
 	server := &Server{
-		profiles:  make(map[domain.UserID]profileResponse, len(profiles)),
+		get:       get,
 		slowDelay: slowDelay,
 		largeBody: strings.Repeat(" ", largeBytes),
-	}
-	for _, profile := range profiles {
-		server.profiles[profile.ID] = profileResponse{ID: profile.ID, Active: profile.Active}
 	}
 	server.mode.Store("ok")
 	return server
@@ -45,6 +58,9 @@ func (s *Server) SetMode(mode string) error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /profiles/{id}", s.getProfile)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("PUT /_mode/{mode}", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.SetMode(r.PathValue("mode")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -79,12 +95,16 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, found := s.profiles[domain.UserID(r.PathValue("id"))]
-	if !found {
+	profile, err := s.get(r.Context(), domain.UserID(r.PathValue("id")))
+	if errors.Is(err, domain.ErrProfileNotFound) {
 		http.NotFound(w, r)
 		return
 	}
 
+	if err != nil {
+		http.Error(w, "profile API failure", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(profile)
+	_ = json.NewEncoder(w).Encode(profileResponse{ID: profile.ID, Active: profile.Active})
 }

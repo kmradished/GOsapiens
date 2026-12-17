@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
-	"github.com/kmradished/GOsapiens/internal/demodata"
+	"github.com/kmradished/GOsapiens/internal/postgres"
 	"github.com/kmradished/GOsapiens/internal/profileapi"
 )
 
@@ -20,7 +22,13 @@ func main() {
 	if *slowDelay <= 0 || *largeBytes <= 0 {
 		log.Fatal("slow-delay and large-bytes must be positive")
 	}
-	profileServer := profileapi.NewServer(demodata.Profiles(), *slowDelay, *largeBytes)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
+	cancel()
+	if err != nil {
+		log.Fatal(err)
+	}
+	profileServer := profileapi.NewServerWithSource(postgres.New(pool).ProfileStatus, *slowDelay, *largeBytes)
 	if err := profileServer.SetMode(*mode); err != nil {
 		log.Fatal(err)
 	}
@@ -31,5 +39,7 @@ func main() {
 		IdleTimeout:       30 * time.Second,
 	}
 	log.Printf("Profile API listening on %s (%s)", server.Addr, *mode)
-	log.Fatal(server.ListenAndServe())
+	err = server.ListenAndServe()
+	pool.Close()
+	log.Fatal(err)
 }

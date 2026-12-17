@@ -20,10 +20,15 @@ services:
       context: .
       target: profile-api
     image: gosapiens-profile-api:lr56
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-gosapiens}:${POSTGRES_PASSWORD:-gosapiens}@db:5432/${POSTGRES_DB:-gosapiens}?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${PROFILE_PORT:-8081}:8081"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/profiles/u1"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
       interval: 2s
       timeout: 2s
       retries: 20
@@ -46,6 +51,7 @@ services:
     environment:
       HTTP_ADDR: 0.0.0.0:8080
       DATABASE_URL: postgres://${POSTGRES_USER:-gosapiens}:${POSTGRES_PASSWORD:-gosapiens}@db:5432/${POSTGRES_DB:-gosapiens}?sslmode=disable
+      PROFILE_URL: http://profile-api:8081
       RANKING_ADDR: ranking:9091
       STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-3s}
       COMMAND_TIMEOUT: ${COMMAND_TIMEOUT:-700ms}
@@ -61,6 +67,8 @@ services:
       RECOMMENDATION_WORKERS: ${RECOMMENDATION_WORKERS:-2}
     depends_on:
       db:
+        condition: service_healthy
+      profile-api:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
