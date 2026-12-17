@@ -2,6 +2,7 @@
 set -eu
 
 app_url=${APP_URL:-http://127.0.0.1:8080}
+profile_url=${PROFILE_URL:-http://127.0.0.1:8081}
 body_file=$(mktemp)
 trap 'rm -f "$body_file"' EXIT
 
@@ -38,6 +39,7 @@ case "${1:-}" in
     *) printf 'Usage: bash scripts/lr4-demo.sh [after-restart]\n' >&2; exit 2 ;;
 esac
 
+request 204 PUT "$profile_url/_mode/ok"
 request 200 GET "$app_url/healthz"
 expect '"status":"ok"'
 request 200 GET "$app_url/v1/me/discovery?limit=1" -H 'X-Demo-User: u1'
@@ -81,8 +83,17 @@ request 409 PUT "$app_url/v1/profiles/u1" -H 'X-Demo-User: u1' -H 'Content-Type:
 expect '"code":"version_conflict"'
 check_saved
 
-request 404 PUT "$app_url/v1/me/likes/unknown" -H 'X-Demo-User: u1'
-expect '"code":"profile_not_found"'
-request 409 PUT "$app_url/v1/me/likes/u3" -H 'X-Demo-User: u1'
-expect '"code":"inactive_profile"'
+for mode in missing error slow large; do
+    case "$mode" in
+        missing) status=404; code=profile_not_found ;;
+        slow) status=504; code=dependency_timeout ;;
+        *) status=502; code=dependency_unavailable ;;
+    esac
+    request 204 PUT "$profile_url/_mode/$mode"
+    request "$status" PUT "$app_url/v1/me/likes/u2" -H 'X-Demo-User: u1'
+    expect "\"code\":\"$code\""
+    request 200 GET "$app_url/v1/me/discovery?limit=1" -H 'X-Demo-User: u1'
+    expect '"candidate_id":"u2"'
+done
+request 204 PUT "$profile_url/_mode/ok"
 printf '\nСценарий ЛР4 прошёл.\n'

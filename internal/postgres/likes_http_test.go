@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,26 +18,39 @@ import (
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/domain"
 	"github.com/kmradished/GOsapiens/internal/likehttp"
+	"github.com/kmradished/GOsapiens/internal/likes"
+	"github.com/kmradished/GOsapiens/internal/profileapi"
 	"github.com/kmradished/GOsapiens/internal/rankingclient"
 	"github.com/kmradished/GOsapiens/internal/webserver"
 )
 
 type postgresLikeHTTP struct {
-	store *Store
-	app   http.Handler
+	store      *Store
+	app        http.Handler
+	profileURL string
 }
 
 func newPostgresLikeHTTP(t *testing.T) *postgresLikeHTTP {
 	t.Helper()
 	store := testStore(t)
-	putLike := likehttp.NewPutLikeHandler(store.Like, webserver.CurrentUser, webserver.ValidID, nil)
-	getPair := likehttp.NewGetPairHandlerContext(store.PairMatched, webserver.CurrentUser, webserver.ValidID)
+	upstream := httptest.NewServer(profileapi.NewServerWithSource(store.ProfileStatus, 3*time.Second, 8192).Handler())
+	t.Cleanup(upstream.Close)
+	client := upstream.Client()
+	client.Timeout = 600 * time.Millisecond
+	profiles, err := profileapi.NewClient(upstream.URL, client, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := likes.NewService(profiles, nil)
+	service := application.NewServiceWithLikeStore(checker.Check, store)
+	putLike := likehttp.NewPutLikeHandler(service.LikeContext, webserver.CurrentUser, webserver.ValidID, func(err error) bool { return errors.Is(err, profileapi.ErrDependency) })
+	getPair := likehttp.NewGetPairHandlerContext(service.PairMatchedContext, webserver.CurrentUser, webserver.ValidID)
 	unusedDiscovery := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("unexpected discovery request")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &postgresLikeHTTP{store: store, app: webserver.NewHandler(
+	return &postgresLikeHTTP{store: store, profileURL: upstream.URL, app: webserver.NewHandler(
 		webserver.Config{CommandTimeout: 700 * time.Millisecond}, logger, putLike, getPair, unusedDiscovery,
 	)}
 }
@@ -212,13 +226,39 @@ func TestLikeHTTPPostgresFailures(t *testing.T) {
 	}
 }
 
+func assertProfileHTTP(t *testing.T, baseURL, id string, status int, active bool) {
+	t.Helper()
+	client := &http.Client{Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	response, err := client.Get(baseURL + "/profiles/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != status {
+		t.Fatalf("GET profile %s: status %d, want %d", id, response.StatusCode, status)
+	}
+	if status == http.StatusOK {
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body, map[string]any{"id": id, "active": active}) {
+			t.Fatalf("GET profile %s: body %v", id, body)
+		}
+	}
+}
+
 func TestLikeHTTPUsesRecommendationProfiles(t *testing.T) {
 	f := newPostgresLikeHTTP(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	assertProfileHTTP(t, f.profileURL, "u8", 404, false)
 	if _, err := f.store.Pool.Exec(ctx, `INSERT INTO profiles (id, name, movies, position) VALUES ('u8', 'u8', ARRAY['Dune'], 8)`); err != nil {
 		t.Fatal(err)
 	}
+	assertProfileHTTP(t, f.profileURL, "u8", 200, true)
+	assertProfileHTTP(t, f.profileURL, "u4", 200, true)
 	recommend := application.NewRecommendationService(f.store, func(_ context.Context, candidates []rankingclient.Candidate) (rankingclient.Result, error) {
 		ids := make([]domain.UserID, len(candidates))
 		for i, candidate := range candidates {
@@ -251,6 +291,7 @@ func TestLikeHTTPUsesRecommendationProfiles(t *testing.T) {
 	if _, err := f.store.Pool.Exec(ctx, `UPDATE profiles SET active = false WHERE id = 'u4'`); err != nil {
 		t.Fatal(err)
 	}
+	assertProfileHTTP(t, f.profileURL, "u4", 200, false)
 	ids = recommendationIDs()
 	if slices.Contains(ids, "u4") || slices.Contains(ids, "u8") {
 		t.Fatalf("recommendation IDs after profile update and like = %v", ids)
