@@ -98,6 +98,42 @@ request 503 GET /v1/me/pairs/u2 u1
 bash scripts/db.sh migrate
 bash scripts/db.sh reset
 wait_ready 200 true
+profile_url="http://$(docker compose port profile-api 8081)"
+profile_request() {
+  local expected=$1 method=$2 path=$3 status
+  status=$(curl --noproxy '*' --silent --show-error --max-time 5 -o "$body" -w '%{http_code}' -X "$method" "${profile_url}${path}")
+  printf 'Profile API %s %s -> %s\n' "$method" "$path" "$status"
+  [[ "$status" == "$expected" ]]
+}
+profile_request 200 GET /profiles/u1
+field active true
+profile_request 404 GET /profiles/u8
+psql_db -c "INSERT INTO profiles (id, name, movies, position) VALUES ('u8', 'u8', ARRAY['Dune'], 8)"
+profile_request 200 GET /profiles/u8
+field id '"u8"'
+field active true
+request 200 PUT /v1/me/likes/u8 u1
+field changed true
+psql_db -c "UPDATE profiles SET active = false WHERE id = 'u4'"
+profile_request 200 GET /profiles/u4
+field id '"u4"'
+field active false
+request 409 PUT /v1/me/likes/u4 u1
+field code '"inactive_profile"'
+# Возвращаем исходные фикстуры перед остальным сценарием
+bash scripts/db.sh reset
+for mode in missing error slow large; do
+  case "$mode" in
+    missing) status=404; code=profile_not_found ;;
+    slow) status=504; code=dependency_timeout ;;
+    *) status=502; code=dependency_unavailable ;;
+  esac
+  profile_request 204 PUT "/_mode/$mode"
+  request "$status" PUT /v1/me/likes/u2 u1
+  field code "\"$code\""
+  [[ "$(psql_db -Atc "SELECT count(*) FROM pairs WHERE left_id='u1' AND right_id='u2'")" == 0 ]]
+done
+profile_request 204 PUT /_mode/ok
 recommendations false 0 '["u2","u4"]'
 recommendations false 2 '["u5","u6"]'
 

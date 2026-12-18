@@ -195,8 +195,9 @@ readiness и запись лога с request ID `199`. Команды и под
 Общие договорённости команды: [контракт ЛР4](lr4-contract.md).
 Исходная сборка ЛР3 — commit `efe8ce6921ef0fd721497a1af3c922e1c0359d56`.
 Сервер `cmd/server` использует PostgreSQL для лайков, мэтчей, блокировок, профилей
-и выдачи кандидатов. Profile API проверяет наличие и активность профилей перед
-записью лайка.
+и выдачи кандидатов. Profile API читает id и active из той же PostgreSQL и проверяет
+профили перед записью лайка. Store.Like повторно проверяет оба профиля и
+блокировки внутри транзакции записи.
 
 Для ЛР4 нужны Go 1.24.0 или новее и Docker Compose. Версия Go и pgx совпадают
 с примером Lab04 преподавателя. ORM и библиотека миграций не используются.
@@ -253,7 +254,8 @@ TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./i
 Нужен Go 1.24.0 или новее. Команды выполняются из корня репозитория.
 Приложение и Profile API запускаются в двух терминалах; публичные API не используются.
 
-Первый терминал — локальная зависимость:
+Первый терминал — локальная зависимость. Задай тот же `DATABASE_URL`,
+который использует backend, после миграций и загрузки фикстур:
 
 ```bash
 go run ./cmd/profile-api
@@ -277,7 +279,7 @@ go run ./cmd/profile-api -addr 127.0.0.1:9091
 HTTP_ADDR=127.0.0.1:9090 PROFILE_URL=http://127.0.0.1:9091 go run ./cmd/server
 ```
 
-Фикстуры PostgreSQL находятся в `sql/reset.sql`, фикстуры Profile API — в `internal/demodata`:
+Фикстуры PostgreSQL для backend и Profile API находятся в `sql/reset.sql`:
 
 | ID | Состояние |
 | --- | --- |
@@ -395,7 +397,7 @@ protoc --go_out=. --go_opt=paths=source_relative \
 - `internal/jsonpairs` — хранение состояния пар в JSON-байтах
 - `internal/storecontract` — общие контрактные тесты хранилищ пар
 - `internal/integration` — сквозной тест обработки лайков
-- `internal/demodata` — общие фикстуры приложения и Profile API
+- `internal/demodata` — фикстуры учебных примеров и тестов
 - `internal/webserver` — настройки, middleware и остановка HTTP-сервера
 - `internal/postgres` — операции хранилища ЛР4
 - `cmd/server` — сборка и запуск HTTP-приложения
@@ -645,7 +647,8 @@ CI запускает форматирование, сборку, тесты, ve
 
 ## ЛР3 Полина: локальный Profile API
 
-Запустите зависимость отдельным процессом:
+Запустите зависимость отдельным процессом с тем же `DATABASE_URL`, что и backend,
+после миграций и загрузки фикстур:
 
 ```bash
 go run ./cmd/profile-api
@@ -665,7 +668,7 @@ curl -i -X PUT http://127.0.0.1:8081/_mode/ok
 
 | Режим | Ответ Profile API |
 | --- | --- |
-| `ok` | Профиль из фикстуры |
+| `ok` | Актуальный профиль из PostgreSQL |
 | `missing` | 404 |
 | `error` | 500 |
 | `slow` | Задержка с учётом отмены запроса |

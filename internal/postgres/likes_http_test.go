@@ -10,9 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
-	"sync/atomic"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,82 +19,40 @@ import (
 	"github.com/kmradished/GOsapiens/internal/domain"
 	"github.com/kmradished/GOsapiens/internal/likehttp"
 	"github.com/kmradished/GOsapiens/internal/likes"
-	"github.com/kmradished/GOsapiens/internal/memory"
 	"github.com/kmradished/GOsapiens/internal/profileapi"
+	"github.com/kmradished/GOsapiens/internal/rankingclient"
 	"github.com/kmradished/GOsapiens/internal/webserver"
 )
 
 type postgresLikeHTTP struct {
-	store        *Store
-	profiles     *profileapi.Server
-	profileCalls atomic.Int64
-	app          *httptest.Server
-	client       *http.Client
+	store      *Store
+	app        http.Handler
+	profileURL string
 }
 
 func newPostgresLikeHTTP(t *testing.T) *postgresLikeHTTP {
 	t.Helper()
-
-	f := &postgresLikeHTTP{
-		store: testStore(t),
-		profiles: profileapi.NewServer([]domain.Profile{
-			{ID: "u1", Active: true},
-			{ID: "u2", Active: true},
-			{ID: "u3", Active: false},
-			{ID: "u7", Active: true},
-			{ID: "outside_db", Active: true},
-		}, 3*time.Second, 8192),
-	}
-
-	profileHandler := f.profiles.Handler()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.profileCalls.Add(1)
-		profileHandler.ServeHTTP(w, r)
-	}))
+	store := testStore(t)
+	upstream := httptest.NewServer(profileapi.NewServerWithSource(store.ProfileStatus, 3*time.Second, 8192).Handler())
 	t.Cleanup(upstream.Close)
-
-	profileHTTP := upstream.Client()
-	profileHTTP.Timeout = 600 * time.Millisecond
-	t.Cleanup(profileHTTP.CloseIdleConnections)
-
-	profileClient, err := profileapi.NewClient(upstream.URL, profileHTTP, 4096)
+	client := upstream.Client()
+	client.Timeout = 600 * time.Millisecond
+	profiles, err := profileapi.NewClient(upstream.URL, client, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Пустая legacy-проверка не хранит реальных блокировок.
-	// Актуальный запрет проверяет Store.Like внутри транзакции.
-	checker := likes.NewService(profileClient, memory.NewLikeState(nil, nil))
-	service := application.NewServiceWithLikeStore(checker.Check, f.store)
-
-	putLike := likehttp.NewPutLikeHandler(
-		service.LikeContext,
-		webserver.CurrentUser,
-		webserver.ValidID,
-		func(err error) bool { return errors.Is(err, profileapi.ErrDependency) },
-	)
-	getPair := likehttp.NewGetPairHandlerContext(
-		service.PairMatchedContext,
-		webserver.CurrentUser,
-		webserver.ValidID,
-	)
+	checker := likes.NewService(profiles, nil)
+	service := application.NewServiceWithLikeStore(checker.Check, store)
+	putLike := likehttp.NewPutLikeHandler(service.LikeContext, webserver.CurrentUser, webserver.ValidID, func(err error) bool { return errors.Is(err, profileapi.ErrDependency) })
+	getPair := likehttp.NewGetPairHandlerContext(service.PairMatchedContext, webserver.CurrentUser, webserver.ValidID)
 	unusedDiscovery := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("unexpected discovery request")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := webserver.NewHandler(
-		webserver.Config{CommandTimeout: 700 * time.Millisecond},
-		logger, putLike, getPair, unusedDiscovery,
-	)
-	f.app = httptest.NewServer(handler)
-	t.Cleanup(f.app.Close)
-
-	f.client = f.app.Client()
-	f.client.Timeout = 3 * time.Second
-	t.Cleanup(f.client.CloseIdleConnections)
-	return f
+	return &postgresLikeHTTP{store: store, profileURL: upstream.URL, app: webserver.NewHandler(
+		webserver.Config{CommandTimeout: 700 * time.Millisecond}, logger, putLike, getPair, unusedDiscovery,
+	)}
 }
 
 func (f *postgresLikeHTTP) request(
@@ -109,32 +66,19 @@ func (f *postgresLikeHTTP) request(
 	if method == http.MethodPut {
 		path = "/v1/me/likes/"
 	}
-	req, err := http.NewRequest(method, f.app.URL+path+url.PathEscape(targetID), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := httptest.NewRequest(method, path+targetID, nil)
 	req.Header.Set("X-Demo-User", actorID)
-
-	res, err := f.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	res := httptest.NewRecorder()
+	f.app.ServeHTTP(res, req)
+	if res.Code != wantStatus {
+		t.Fatalf("%s %s: status=%d, want %d; body=%s", method, path+targetID, res.Code, wantStatus, res.Body)
 	}
-	defer res.Body.Close()
-
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.StatusCode != wantStatus {
-		t.Fatalf("%s %s: status=%d, want %d; body=%s",
-			method, path+targetID, res.StatusCode, wantStatus, data)
-	}
-	if res.Header.Get("Content-Type") != "application/json" {
+	if res.Header().Get("Content-Type") != "application/json" {
 		t.Fatal("response must be JSON")
 	}
 
 	var body map[string]any
-	if err := json.Unmarshal(data, &body); err != nil {
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	return body
@@ -241,7 +185,6 @@ func TestLikeHTTPPostgresScenario(t *testing.T) {
 
 	for _, step := range steps {
 		t.Run(step.name, func(t *testing.T) {
-			before := f.profileCalls.Load()
 			got := f.request(t, step.method, step.actorID, step.targetID, 200)
 
 			var want map[string]any
@@ -252,98 +195,109 @@ func TestLikeHTTPPostgresScenario(t *testing.T) {
 				t.Errorf("response=%v, want %v", got, want)
 			}
 
-			wantProfileCalls := int64(0)
-			if step.method == http.MethodPut {
-				wantProfileCalls = 2
-			}
-			if delta := f.profileCalls.Load() - before; delta != wantProfileCalls {
-				t.Errorf("profile requests=%d, want %d", delta, wantProfileCalls)
-			}
-
 			f.assertCounts(t, step.actorID, step.targetID, step.wantPairs, step.wantMatches)
 		})
 	}
 }
 
 func TestLikeHTTPPostgresFailures(t *testing.T) {
-	tests := []struct {
-		name       string
-		mode       string
-		targetID   string
-		wantStatus int
-		wantCode   string
-		wantPairs  int
+	f := newPostgresLikeHTTP(t)
+	for _, tt := range []struct {
+		actor, target, code string
+		status, pairs       int
 	}{
-		{
-			name: "missing mode", mode: "missing", targetID: "u2",
-			wantStatus: 404, wantCode: "profile_not_found",
-		},
-		{
-			name: "dependency error", mode: "error", targetID: "u2",
-			wantStatus: 502, wantCode: "dependency_unavailable",
-		},
-		{
-			name: "dependency timeout", mode: "slow", targetID: "u2",
-			wantStatus: 504, wantCode: "dependency_timeout",
-		},
-		{
-			name: "oversized response", mode: "large", targetID: "u2",
-			wantStatus: 502, wantCode: "dependency_unavailable",
-		},
-		{
-			name: "unknown profile", mode: "ok", targetID: "unknown",
-			wantStatus: 404, wantCode: "profile_not_found",
-		},
-		{
-			name: "profile absent from DB", mode: "ok", targetID: "outside_db",
-			wantStatus: 404, wantCode: "profile_not_found",
-		},
-		{
-			name: "inactive profile", mode: "ok", targetID: "u3",
-			wantStatus: 409, wantCode: "inactive_profile",
-		},
-		{
-			name: "block stored in DB", mode: "ok", targetID: "u7",
-			wantStatus: 403, wantCode: "blocked", wantPairs: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newPostgresLikeHTTP(t)
-			if err := f.profiles.SetMode(tt.mode); err != nil {
-				t.Fatal(err)
-			}
-
-			body := f.request(t, http.MethodPut, "u1", tt.targetID, tt.wantStatus)
+		{"u1", "u1", "self_like", 409, 0},
+		{"u1", "unknown", "profile_not_found", 404, 0},
+		{"unknown", "u1", "profile_not_found", 404, 0},
+		{"u1", "u3", "inactive_profile", 409, 0},
+		{"u3", "u1", "inactive_profile", 409, 0},
+		{"u1", "u7", "blocked", 403, 1},
+	} {
+		t.Run(tt.actor+"/"+tt.target, func(t *testing.T) {
+			body := f.request(t, http.MethodPut, tt.actor, tt.target, tt.status)
 			message, ok := body["message"].(string)
-			if len(body) != 2 || body["code"] != tt.wantCode || !ok || message == "" {
+			if len(body) != 2 || body["code"] != tt.code || !ok || message == "" {
 				t.Errorf("unexpected error body: %v", body)
 			}
-			f.assertCounts(t, "u1", tt.targetID, tt.wantPairs, 0)
-
-			// GET не должен зависеть от текущего режима Profile API.
-			before := f.profileCalls.Load()
-			body = f.request(t, http.MethodGet, "u1", tt.targetID, 200)
-			if body["target_id"] != tt.targetID || body["matched"] != false {
-				t.Errorf("unexpected GET response: %v", body)
-			}
-			if f.profileCalls.Load() != before {
-				t.Error("GET called Profile API")
-			}
-			f.assertCounts(t, "u1", tt.targetID, tt.wantPairs, 0)
-
-			if tt.mode != "ok" {
-				if err := f.profiles.SetMode("ok"); err != nil {
-					t.Fatal(err)
-				}
-				body = f.request(t, http.MethodPut, "u1", tt.targetID, 200)
-				if body["changed"] != true || body["matched"] != false ||
-					body["matched_now"] != false {
-					t.Errorf("unexpected recovery response: %v", body)
-				}
-				f.assertCounts(t, "u1", tt.targetID, 1, 0)
+			if tt.actor != tt.target {
+				f.assertCounts(t, tt.actor, tt.target, tt.pairs, 0)
 			}
 		})
 	}
+}
+
+func assertProfileHTTP(t *testing.T, baseURL, id string, status int, active bool) {
+	t.Helper()
+	client := &http.Client{Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	response, err := client.Get(baseURL + "/profiles/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != status {
+		t.Fatalf("GET profile %s: status %d, want %d", id, response.StatusCode, status)
+	}
+	if status == http.StatusOK {
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body, map[string]any{"id": id, "active": active}) {
+			t.Fatalf("GET profile %s: body %v", id, body)
+		}
+	}
+}
+
+func TestLikeHTTPUsesRecommendationProfiles(t *testing.T) {
+	f := newPostgresLikeHTTP(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	assertProfileHTTP(t, f.profileURL, "u8", 404, false)
+	if _, err := f.store.Pool.Exec(ctx, `INSERT INTO profiles (id, name, movies, position) VALUES ('u8', 'u8', ARRAY['Dune'], 8)`); err != nil {
+		t.Fatal(err)
+	}
+	assertProfileHTTP(t, f.profileURL, "u8", 200, true)
+	assertProfileHTTP(t, f.profileURL, "u4", 200, true)
+	recommend := application.NewRecommendationService(f.store, func(_ context.Context, candidates []rankingclient.Candidate) (rankingclient.Result, error) {
+		ids := make([]domain.UserID, len(candidates))
+		for i, candidate := range candidates {
+			ids[i] = candidate.ID
+		}
+		return rankingclient.Result{IDs: ids}, nil
+	}, 1)
+	query := application.DiscoveryQuery{Interest: "Dune", Limit: 20}
+	recommendationIDs := func() []domain.UserID {
+		t.Helper()
+		result, err := recommend.Recommend(ctx, "u1", query)
+		if err != nil || result.Partial {
+			t.Fatalf("recommendations: %+v, error = %v", result, err)
+		}
+		ids := make([]domain.UserID, len(result.Cards))
+		for i, card := range result.Cards {
+			ids[i] = card.CandidateID
+		}
+		return ids
+	}
+	ids := recommendationIDs()
+	if !slices.Contains(ids, "u8") || !slices.Contains(ids, "u4") {
+		t.Fatalf("recommendation IDs = %v, want u8 and u4", ids)
+	}
+	if body := f.request(t, http.MethodPut, "u1", "u8", 200); body["changed"] != true {
+		t.Fatalf("unexpected like response: %v", body)
+	}
+	f.assertCounts(t, "u1", "u8", 1, 0)
+
+	if _, err := f.store.Pool.Exec(ctx, `UPDATE profiles SET active = false WHERE id = 'u4'`); err != nil {
+		t.Fatal(err)
+	}
+	assertProfileHTTP(t, f.profileURL, "u4", 200, false)
+	ids = recommendationIDs()
+	if slices.Contains(ids, "u4") || slices.Contains(ids, "u8") {
+		t.Fatalf("recommendation IDs after profile update and like = %v", ids)
+	}
+	if body := f.request(t, http.MethodPut, "u1", "u4", 409); body["code"] != "inactive_profile" {
+		t.Fatalf("unexpected like response: %v", body)
+	}
+	f.assertCounts(t, "u1", "u4", 0, 0)
 }

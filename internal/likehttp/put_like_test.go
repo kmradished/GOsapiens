@@ -68,6 +68,16 @@ func TestPutLike(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "inactive_profile", wantCalls: 1,
 		},
 		{
+			name: "store rejects self like", user: "u1", target: "u1",
+			likeErr:    domain.ErrSelfLike,
+			wantStatus: http.StatusConflict, wantCode: "self_like", wantCalls: 1,
+		},
+		{
+			name: "store rejects inactive profile", user: "u1", target: "u2",
+			likeErr:    domain.ErrInactiveProfile,
+			wantStatus: http.StatusConflict, wantCode: "inactive_profile", wantCalls: 1,
+		},
+		{
 			name: "blocked", user: "u1", target: "u2",
 			likeErr:    &application.LikeDeniedError{Reason: likes.ReasonBlocked},
 			wantStatus: http.StatusForbidden, wantCode: "blocked", wantCalls: 1,

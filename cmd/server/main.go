@@ -138,7 +138,7 @@ func assemble(ctx context.Context, cfg webserver.Config) (_ *resources, err erro
 func newHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.ProfileSource,
 	store *postgres.Store, rank *rankingclient.Client, ready *webserver.Readiness, admission *webserver.Admission,
 ) http.Handler {
-	// До транзакции проверяем профили. Блокировку проверяет Store.Like под lockPair.
+	// HTTP-проверка до транзакции, повторная проверка профилей и блокировок в Store.Like
 	checker := likes.NewService(profiles, nil)
 	like := application.NewServiceWithLikeStore(checker.Check, store)
 	discovery := application.NewDiscoveryServiceWithStore(store, nil)

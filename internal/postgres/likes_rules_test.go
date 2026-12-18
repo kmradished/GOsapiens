@@ -11,6 +11,39 @@ import (
 	"github.com/kmradished/GOsapiens/internal/domain"
 )
 
+func TestLikeWaitsForProfileDeactivation(t *testing.T) {
+	store := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	update, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(update)
+	if _, err := update.Exec(ctx, "UPDATE profiles SET active = false WHERE id = 'u4'"); err != nil {
+		t.Fatal(err)
+	}
+	liker, pid := namedBlockStore(t, ctx, store, "like_waits_for_profile")
+	result := make(chan error, 1)
+	go func() {
+		_, err := liker.Like(ctx, "u1", "u4")
+		result <- err
+	}()
+	waitBlockedBy(t, ctx, store, pid, update.Conn().PgConn().PID())
+	if err := update.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, domain.ErrInactiveProfile) {
+			t.Fatalf("Like() error = %v, want ErrInactiveProfile", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	(&postgresLikeHTTP{store: store}).assertCounts(t, "u1", "u4", 0, 0)
+}
+
 func TestLikeBlocked(t *testing.T) {
 	tests := []struct {
 		name         string

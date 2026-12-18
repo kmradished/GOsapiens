@@ -9,6 +9,18 @@ import (
 	"github.com/kmradished/GOsapiens/internal/domain"
 )
 
+func (s *Store) ProfileStatus(ctx context.Context, id domain.UserID) (domain.Profile, error) {
+	var profile domain.Profile
+	err := s.Pool.QueryRow(ctx, "SELECT id, active FROM profiles WHERE id = $1", id).Scan(&profile.ID, &profile.Active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Profile{}, domain.ErrProfileNotFound
+	}
+	if err != nil {
+		return domain.Profile{}, fmt.Errorf("read profile status: %w", classify(err))
+	}
+	return profile, nil
+}
+
 func (s *Store) ReadProfile(ctx context.Context, actorID, profileID domain.UserID) (domain.ProfileRevision, error) {
 	var profile domain.ProfileRevision
 	err := s.Pool.QueryRow(ctx, `
