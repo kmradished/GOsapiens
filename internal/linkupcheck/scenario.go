@@ -82,11 +82,7 @@ func (s *Scenario) Run(ctx context.Context, actor string) (Report, error) {
 		return Report{}, fmt.Errorf("invalid scenario actor")
 	}
 
-	health, err := s.request(ctx, http.MethodGet, "/healthz", "", 200)
-	if err != nil {
-		return Report{}, err
-	}
-	if err := expectFields(health, map[string]any{"status": "ok"}); err != nil {
+	if err := s.checkHealth(ctx); err != nil {
 		return Report{}, err
 	}
 
@@ -122,9 +118,7 @@ func (s *Scenario) Run(ctx context.Context, actor string) (Report, error) {
 	}
 
 	for _, state := range []PairSnapshot{initial, initialStale} {
-		if state.ActorLiked || state.TargetLiked ||
-			state.ActorBlocked || state.TargetBlocked ||
-			state.MatchCount != 0 || state.ActiveMatches != 0 {
+		if !hasNoReactions(state) {
 			return Report{}, fmt.Errorf(
 				"scenario needs pairs without previous reactions, blocks or matches",
 			)
@@ -527,4 +521,20 @@ func pairFields(target string, matched bool) map[string]any {
 		"target_id": target,
 		"matched":   matched,
 	}
+}
+
+func (s *Scenario) checkHealth(ctx context.Context) error {
+	response, err := s.request(
+		ctx, http.MethodGet, "/healthz", "", http.StatusOK,
+	)
+	if err != nil {
+		return err
+	}
+	return expectFields(response, map[string]any{"status": "ok"})
+}
+
+func hasNoReactions(state PairSnapshot) bool {
+	return !state.ActorLiked && !state.TargetLiked &&
+		!state.ActorBlocked && !state.TargetBlocked &&
+		state.MatchCount == 0 && state.ActiveMatches == 0
 }
