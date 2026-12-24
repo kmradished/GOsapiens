@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 type unlikeResponse struct {
@@ -22,14 +23,14 @@ func NewDeleteLikeHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		actorID, ok := currentUser(r)
 		if !ok || actorID == "" {
-			writeError(w, http.StatusBadRequest, "invalid_demo_user",
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user",
 				"X-Demo-User is missing or invalid")
 			return
 		}
 
 		targetID := domain.UserID(r.PathValue("targetID"))
 		if targetID == "" || !validID(targetID) || targetID == actorID {
-			writeError(w, http.StatusBadRequest, "invalid_id",
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id",
 				"targetID must identify another user")
 			return
 		}
@@ -45,7 +46,7 @@ func NewDeleteLikeHandler(
 			return
 		}
 
-		writeJSON(w, http.StatusOK, unlikeResponse{
+		httpresponse.WriteJSON(w, http.StatusOK, unlikeResponse{
 			Changed: change.Changed,
 			Matched: change.Matched,
 		})
@@ -55,16 +56,16 @@ func NewDeleteLikeHandler(
 func writeDeleteLikeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidPair):
-		writeError(w, http.StatusBadRequest, "invalid_id", "targetID must identify another user")
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id", "targetID must identify another user")
 	case errors.Is(err, domain.ErrProfileNotFound):
-		writeError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
+		httpresponse.WriteError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
 	case errors.Is(err, domain.ErrCommitUnconfirmed):
-		writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "Database commit could not be confirmed")
+		httpresponse.WriteError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "Database commit could not be confirmed")
 	case errors.Is(err, domain.ErrTransactionRetryable):
-		writeError(w, http.StatusServiceUnavailable, "transaction_retryable", "Database transaction can be retried")
+		httpresponse.WriteError(w, http.StatusServiceUnavailable, "transaction_retryable", "Database transaction can be retried")
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "database_timeout", "Database did not respond in time")
+		httpresponse.WriteError(w, http.StatusGatewayTimeout, "database_timeout", "Database did not respond in time")
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not remove like")
+		httpresponse.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not remove like")
 	}
 }

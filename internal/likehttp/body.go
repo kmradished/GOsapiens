@@ -3,6 +3,8 @@ package likehttp
 import (
 	"io"
 	"net/http"
+
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 func requestBodyIsEmpty(r *http.Request) bool {
@@ -19,13 +21,13 @@ func requestBodyIsEmpty(r *http.Request) bool {
 
 func validateEmptyInput(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusBadRequest, "invalid_query",
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_query",
 			"This route does not accept query parameters")
 		return false
 	}
 
 	if !requestBodyIsEmpty(r) {
-		writeError(w, http.StatusBadRequest, "invalid_body",
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_body",
 			"Request body must be empty")
 		return false
 	}

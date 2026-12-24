@@ -2,7 +2,6 @@ package discoveryhttp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/discovery/interests"
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 type discoveryCard struct {
@@ -29,12 +29,7 @@ type discoveryResponse struct {
 	Offset int             `json:"offset"`
 }
 
-type errorResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// NewGetDiscoveryHandler используется  для создания обработчика HTTP-запросов для получения списка кандидатов для пользователя в сервисе "discovery"
+// NewGetDiscoveryHandler адаптирует поиск кандидатов без контекста запроса.
 func NewGetDiscoveryHandler(discover func(domain.UserID, application.DiscoveryQuery) ([]interests.AnonymousCard, error), currentUser func(*http.Request) (domain.UserID, bool)) http.HandlerFunc {
 	return NewGetDiscoveryContextHandler(func(_ context.Context, actorID domain.UserID, query application.DiscoveryQuery) ([]interests.AnonymousCard, error) {
 		return discover(actorID, query)
@@ -45,40 +40,40 @@ func NewGetDiscoveryContextHandler(discover func(context.Context, domain.UserID,
 	return func(w http.ResponseWriter, r *http.Request) {
 		actorID, ok := currentUser(r)
 		if !ok || actorID == "" {
-			writeError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
 			return
 		}
 		query, err := parseQuery(r.URL.RawQuery)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if !bodyIsEmpty(r) {
-			writeError(w, http.StatusBadRequest, "invalid_body", "Request body must be empty")
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_body", "Request body must be empty")
 			return
 		}
 
 		cards, err := discover(r.Context(), actorID, query)
 		if errors.Is(err, domain.ErrProfileNotFound) {
-			writeError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
+			httpresponse.WriteError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
 			return
 		}
 		if err != nil {
 			slog.ErrorContext(r.Context(), "discovery failed", "request_id", w.Header().Get("X-Request-ID"), "error", err)
 			switch {
 			case errors.Is(err, domain.ErrDatabaseUnavailable):
-				writeError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
+				httpresponse.WriteError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
 			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-				writeError(w, http.StatusGatewayTimeout, "database_timeout", "Database operation timed out")
+				httpresponse.WriteError(w, http.StatusGatewayTimeout, "database_timeout", "Database operation timed out")
 			case errors.Is(err, domain.ErrTransactionRetryable):
-				writeError(w, http.StatusServiceUnavailable, "transaction_retryable", "Repeat the discovery request")
+				httpresponse.WriteError(w, http.StatusServiceUnavailable, "transaction_retryable", "Repeat the discovery request")
 			default:
-				writeError(w, http.StatusInternalServerError, "internal_error", "Could not discover candidates")
+				httpresponse.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not discover candidates")
 			}
 			return
 		}
 
-		writeJSON(w, http.StatusOK, newDiscoveryResponse(cards, query))
+		httpresponse.WriteJSON(w, http.StatusOK, newDiscoveryResponse(cards, query))
 	}
 }
 
@@ -142,14 +137,4 @@ func bodyIsEmpty(r *http.Request) bool {
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, 1))
 	return err == nil && len(data) == 0
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, errorResponse{Code: code, Message: message})
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
 }
