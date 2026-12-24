@@ -14,6 +14,11 @@ type pairResponse struct {
 	Matched  bool          `json:"matched"`
 }
 
+type pairChangeResponse struct {
+	Changed bool `json:"changed"`
+	Matched bool `json:"matched"`
+}
+
 type errorResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -41,21 +46,8 @@ func NewGetPairHandlerContext(
 	validID func(domain.UserID) bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actorID, ok := currentUser(r)
-		if !ok || actorID == "" {
-			writeError(w, http.StatusBadRequest, "invalid_demo_user",
-				"X-Demo-User is missing or invalid")
-			return
-		}
-
-		targetID := domain.UserID(r.PathValue("targetID"))
-		if targetID == "" || !validID(targetID) || targetID == actorID {
-			writeError(w, http.StatusBadRequest, "invalid_id",
-				"targetID must identify another user")
-			return
-		}
-
-		if !validateEmptyInput(w, r) {
+		actorID, targetID, ok := validateInput(w, r, currentUser, validID, requireOtherUser)
+		if !ok {
 			return
 		}
 
