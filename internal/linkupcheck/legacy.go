@@ -159,9 +159,7 @@ func (s *Scenario) CheckLegacy(
 		if err != nil {
 			return err
 		}
-		if !state.ActorLiked && !state.TargetLiked &&
-			!state.ActorBlocked && !state.TargetBlocked &&
-			state.MatchCount == 0 && state.ActiveMatches == 0 {
+		if hasNoReactions(state) {
 			fresh, initial = id, state
 			break
 		}
