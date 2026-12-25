@@ -50,8 +50,12 @@ func newPostgresLikeHTTP(t *testing.T) *postgresLikeHTTP {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &postgresLikeHTTP{store: store, profileURL: upstream.URL, app: webserver.NewHandler(
-		webserver.Config{CommandTimeout: 700 * time.Millisecond}, logger, putLike, getPair, unusedDiscovery,
+	return &postgresLikeHTTP{store: store, profileURL: upstream.URL, app: webserver.NewHandlerWithRoutes(
+		webserver.Config{CommandTimeout: 700 * time.Millisecond}, logger, map[string]http.Handler{
+			"PUT /v1/me/likes/{targetID}": putLike,
+			"GET /v1/me/pairs/{targetID}": getPair,
+			"GET /v1/me/discovery":        unusedDiscovery,
+		},
 	)}
 }
 

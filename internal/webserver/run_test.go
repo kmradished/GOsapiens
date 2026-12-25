@@ -54,7 +54,7 @@ func TestRunShutdown(t *testing.T) {
 				grace = 0 // Срок уже истёк: результат не зависит от задержек машины.
 			}
 			result := make(chan error, 1)
-			go func() { result <- webserver.Run(stop, srv, listener, grace) }()
+			go func() { result <- webserver.RunManaged(stop, srv, listener, grace, webserver.Shutdown{}) }()
 			client := &http.Client{Timeout: 3 * time.Second}
 			defer client.CloseIdleConnections()
 			clientDone := make(chan error, 1)
