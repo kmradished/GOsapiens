@@ -26,8 +26,11 @@ func TestBlockHTTPAndDiscovery(t *testing.T) {
 		discovery := application.NewDiscoveryServiceWithStore(s, nil)
 		getDiscovery := discoveryhttp.NewGetDiscoveryContextHandler(discovery.DiscoverContext, webserver.CurrentUser)
 		putBlock := likehttp.NewPutBlockHandler(s.Block, webserver.CurrentUser, webserver.ValidID)
-		return webserver.NewHandlerWithBlock(webserver.Config{CommandTimeout: time.Second},
-			slog.New(slog.NewTextHandler(io.Discard, nil)), http.NotFoundHandler(), http.NotFoundHandler(), getDiscovery, putBlock)
+		return webserver.NewHandlerWithRoutes(webserver.Config{CommandTimeout: time.Second},
+			slog.New(slog.NewTextHandler(io.Discard, nil)), map[string]http.Handler{
+				"GET /v1/me/discovery":         getDiscovery,
+				"PUT /v1/me/blocks/{targetID}": putBlock,
+			})
 	}
 	handler := newHandler(s)
 	request := func(method, path, actor, body string) *httptest.ResponseRecorder {

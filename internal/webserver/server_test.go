@@ -28,7 +28,7 @@ func TestServerLimitsDelayedRequestBody(t *testing.T) {
 		readResult <- err
 		w.WriteHeader(http.StatusBadRequest)
 	})
-	handler := webserver.NewHandler(cfg, quietLogger(), business, business, business)
+	handler := testBusinessHandler(cfg, quietLogger(), business)
 	server := httptest.NewUnstartedServer(handler)
 	server.Config = webserver.NewHTTPServer(cfg, handler)
 	server.Start()

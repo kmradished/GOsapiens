@@ -19,6 +19,14 @@ func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+func testBusinessHandler(cfg webserver.Config, logger *slog.Logger, business http.Handler) http.Handler {
+	return webserver.NewHandlerWithRoutes(cfg, logger, map[string]http.Handler{
+		"PUT /v1/me/likes/{targetID}": business,
+		"GET /v1/me/pairs/{targetID}": business,
+		"GET /v1/me/discovery":        business,
+	})
+}
+
 func TestDemoUserRejectsInvalidHeaderBeforeHandler(t *testing.T) {
 	for _, values := range [][]string{
 		nil, {""}, {" u1"}, {"u1 "}, {"u/1"}, {"u\t1"}, {strings.Repeat("u", 65)}, {"u1", "u2"},
@@ -26,7 +34,7 @@ func TestDemoUserRejectsInvalidHeaderBeforeHandler(t *testing.T) {
 		t.Run(strings.Join(values, ","), func(t *testing.T) {
 			called := false
 			business := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
-			handler := webserver.NewHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business, business, business)
+			handler := testBusinessHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business)
 			req := httptest.NewRequest(http.MethodPut, "/v1/me/likes/u2", nil)
 			for _, value := range values {
 				req.Header.Add("X-Demo-User", value)
@@ -73,7 +81,7 @@ func TestBusinessRoutesReceiveUserAndRequestContext(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusNoContent)
 			})
-			handler := webserver.NewHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business, business, business)
+			handler := testBusinessHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business)
 			req := httptest.NewRequest(tc.method, tc.path, nil).WithContext(parent)
 			req.Header.Set("X-Demo-User", "u1")
 			res := httptest.NewRecorder()
@@ -91,7 +99,7 @@ func TestRequestIDAndLog(t *testing.T) {
 	business := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	})
-	handler := webserver.NewHandler(webserver.Config{CommandTimeout: time.Second}, logger, business, business, business)
+	handler := testBusinessHandler(webserver.Config{CommandTimeout: time.Second}, logger, business)
 	decoder := json.NewDecoder(&logs)
 	previous := ""
 	for i := 0; i < 2; i++ {
@@ -125,7 +133,7 @@ func TestHealthAndUnknownRoutes(t *testing.T) {
 	business := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("unexpected business call")
 	})
-	handler := webserver.NewHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business, business, business)
+	handler := testBusinessHandler(webserver.Config{CommandTimeout: time.Second}, quietLogger(), business)
 	for _, tc := range []struct {
 		method string
 		path   string

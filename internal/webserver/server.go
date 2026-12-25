@@ -20,20 +20,6 @@ func NewHTTPClient(cfg Config) *http.Client {
 	}
 }
 
-// NewHandler получает готовые бизнес-обработчики, не создавая их зависимости.
-func NewHandler(cfg Config, logger *slog.Logger, putLike, getPair, getDiscovery http.Handler) http.Handler {
-	return NewHandlerWithBlock(cfg, logger, putLike, getPair, getDiscovery, nil)
-}
-
-func NewHandlerWithBlock(cfg Config, logger *slog.Logger, putLike, getPair, getDiscovery, putBlock http.Handler) http.Handler {
-	return NewHandlerWithRoutes(cfg, logger, map[string]http.Handler{
-		"PUT /v1/me/likes/{targetID}":  putLike,
-		"GET /v1/me/pairs/{targetID}":  getPair,
-		"GET /v1/me/discovery":         getDiscovery,
-		"PUT /v1/me/blocks/{targetID}": putBlock,
-	})
-}
-
 func NewHandlerWithRoutes(cfg Config, logger *slog.Logger, routes map[string]http.Handler) http.Handler {
 	return NewManagedHandler(cfg, logger, routes, nil, nil)
 }

@@ -291,5 +291,9 @@ func newMemoryHandler(cfg webserver.Config, logger *slog.Logger, profiles likes.
 	)
 	getPair := likehttp.NewGetPairHandler(like.PairMatched, webserver.CurrentUser, webserver.ValidID)
 	getDiscovery := discoveryhttp.NewGetDiscoveryHandler(discovery.Discover, webserver.CurrentUser)
-	return webserver.NewHandler(cfg, logger, putLike, getPair, getDiscovery)
+	return webserver.NewHandlerWithRoutes(cfg, logger, map[string]http.Handler{
+		"PUT /v1/me/likes/{targetID}": putLike,
+		"GET /v1/me/pairs/{targetID}": getPair,
+		"GET /v1/me/discovery":        getDiscovery,
+	})
 }

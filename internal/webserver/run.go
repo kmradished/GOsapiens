@@ -19,10 +19,6 @@ type Shutdown struct {
 	MonitorDone    <-chan struct{}
 }
 
-func Run(stop context.Context, srv *http.Server, listener net.Listener, grace time.Duration) error {
-	return RunManaged(stop, srv, listener, grace, Shutdown{})
-}
-
 func RunManaged(stop context.Context, srv *http.Server, listener net.Listener,
 	grace time.Duration, shutdown Shutdown,
 ) error {
