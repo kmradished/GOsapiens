@@ -132,20 +132,13 @@ func TestPutLike(t *testing.T) {
 				return tt.decision, tt.likeErr
 			}
 
-			validID := func(id domain.UserID) bool {
-				return id == "u1" || id == "u2"
-			}
-			currentUser := func(r *http.Request) (domain.UserID, bool) {
-				id := domain.UserID(r.Header.Get("X-Demo-User"))
-				return id, validID(id)
-			}
 			isDependencyError := func(err error) bool {
 				return errors.Is(err, dependencyFailure)
 			}
 
 			mux := http.NewServeMux()
 			mux.HandleFunc("PUT /v1/me/likes/{targetID}",
-				NewPutLikeHandler(like, currentUser, validID, isDependencyError))
+				NewPutLikeHandler(like, testCurrentUser, validTestID, isDependencyError))
 			rec := httptest.NewRecorder()
 
 			mux.ServeHTTP(rec, req)

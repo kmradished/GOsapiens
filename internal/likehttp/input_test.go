@@ -11,6 +11,15 @@ import (
 	"github.com/kmradished/GOsapiens/internal/domain"
 )
 
+func validTestID(id domain.UserID) bool {
+	return id == "u1" || id == "u2"
+}
+
+func testCurrentUser(r *http.Request) (domain.UserID, bool) {
+	id := domain.UserID(r.Header.Get("X-Demo-User"))
+	return id, validTestID(id)
+}
+
 func TestLikeRoutesInputValidation(t *testing.T) {
 	cases := []struct {
 		name       string

@@ -10,28 +10,14 @@ import (
 	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
-type blockResponse struct {
-	Changed bool `json:"changed"`
-	Matched bool `json:"matched"`
-}
-
 func NewPutBlockHandler(
 	block func(context.Context, domain.UserID, domain.UserID) (domain.PairChange, error),
 	currentUser func(*http.Request) (domain.UserID, bool),
 	validID func(domain.UserID) bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actorID, ok := currentUser(r)
-		if !ok || actorID == "" {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
-			return
-		}
-		targetID := domain.UserID(r.PathValue("targetID"))
-		if targetID == "" || !validID(targetID) {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id", "targetID is invalid")
-			return
-		}
-		if !validateEmptyInput(w, r) {
+		actorID, targetID, ok := validateInput(w, r, currentUser, validID, validateTargetOnly)
+		if !ok {
 			return
 		}
 		if actorID == targetID {
@@ -44,7 +30,7 @@ func NewPutBlockHandler(
 			writeBlockError(w, err)
 			return
 		}
-		httpresponse.WriteJSON(w, http.StatusOK, blockResponse{Changed: change.Changed, Matched: change.Matched})
+		httpresponse.WriteJSON(w, http.StatusOK, pairChangeResponse(change))
 	}
 }
 

@@ -14,6 +14,11 @@ type pairResponse struct {
 	Matched  bool          `json:"matched"`
 }
 
+type pairChangeResponse struct {
+	Changed bool `json:"changed"`
+	Matched bool `json:"matched"`
+}
+
 // NewGetPairHandler сохраняет поддержку обработчиков чтения ЛР № 3.
 func NewGetPairHandler(
 	readPair func(actorID, targetID domain.UserID) (bool, error),
@@ -36,21 +41,8 @@ func NewGetPairHandlerContext(
 	validID func(domain.UserID) bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actorID, ok := currentUser(r)
-		if !ok || actorID == "" {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user",
-				"X-Demo-User is missing or invalid")
-			return
-		}
-
-		targetID := domain.UserID(r.PathValue("targetID"))
-		if targetID == "" || !validID(targetID) || targetID == actorID {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id",
-				"targetID must identify another user")
-			return
-		}
-
-		if !validateEmptyInput(w, r) {
+		actorID, targetID, ok := validateInput(w, r, currentUser, validID, requireOtherUser)
+		if !ok {
 			return
 		}
 

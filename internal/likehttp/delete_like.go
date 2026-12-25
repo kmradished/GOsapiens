@@ -10,32 +10,14 @@ import (
 	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
-type unlikeResponse struct {
-	Changed bool `json:"changed"`
-	Matched bool `json:"matched"`
-}
-
 func NewDeleteLikeHandler(
 	unlike func(context.Context, domain.UserID, domain.UserID) (domain.PairChange, error),
 	currentUser func(*http.Request) (domain.UserID, bool),
 	validID func(domain.UserID) bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actorID, ok := currentUser(r)
-		if !ok || actorID == "" {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user",
-				"X-Demo-User is missing or invalid")
-			return
-		}
-
-		targetID := domain.UserID(r.PathValue("targetID"))
-		if targetID == "" || !validID(targetID) || targetID == actorID {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id",
-				"targetID must identify another user")
-			return
-		}
-
-		if !validateEmptyInput(w, r) {
+		actorID, targetID, ok := validateInput(w, r, currentUser, validID, requireOtherUser)
+		if !ok {
 			return
 		}
 
@@ -46,10 +28,7 @@ func NewDeleteLikeHandler(
 			return
 		}
 
-		httpresponse.WriteJSON(w, http.StatusOK, unlikeResponse{
-			Changed: change.Changed,
-			Matched: change.Matched,
-		})
+		httpresponse.WriteJSON(w, http.StatusOK, pairChangeResponse(change))
 	}
 }
 

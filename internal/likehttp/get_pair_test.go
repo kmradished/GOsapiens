@@ -66,17 +66,9 @@ func TestGetPair(t *testing.T) {
 				return tt.matched, tt.readErr
 			}
 
-			validID := func(id domain.UserID) bool {
-				return id == "u1" || id == "u2"
-			}
-			currentUser := func(r *http.Request) (domain.UserID, bool) {
-				id := domain.UserID(r.Header.Get("X-Demo-User"))
-				return id, validID(id)
-			}
-
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /v1/me/pairs/{targetID}",
-				NewGetPairHandler(readPair, currentUser, validID))
+				NewGetPairHandler(readPair, testCurrentUser, validTestID))
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/pairs/"+tt.target, nil)
 			if tt.user != "" {

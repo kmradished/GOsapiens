@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
 )
@@ -21,12 +22,6 @@ func (b *observedBodyReader) Read(p []byte) (int, error) {
 	n, err := b.source.Read(p)
 	b.bytesRead += n
 	return n, err
-}
-
-type brokenBodyReader struct{}
-
-func (brokenBodyReader) Read([]byte) (int, error) {
-	return 0, io.ErrUnexpectedEOF
 }
 
 func TestPutLikeBodyValidation(t *testing.T) {
@@ -62,7 +57,7 @@ func TestPutLikeBodyValidation(t *testing.T) {
 		},
 		{
 			name: "body read error",
-			body: brokenBodyReader{}, contentLength: -1,
+			body: iotest.ErrReader(io.ErrUnexpectedEOF), contentLength: -1,
 			wantStatus: http.StatusBadRequest,
 		},
 	}

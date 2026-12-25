@@ -26,20 +26,8 @@ func NewPutLikeHandler(
 	isDependencyError func(error) bool,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actorID, ok := currentUser(r)
-		if !ok || actorID == "" {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user",
-				"X-Demo-User is missing or invalid")
-			return
-		}
-
-		targetID := domain.UserID(r.PathValue("targetID"))
-		if targetID == "" || !validID(targetID) {
-			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id", "targetID is invalid")
-			return
-		}
-
-		if !validateEmptyInput(w, r) {
+		actorID, targetID, ok := validateInput(w, r, currentUser, validID, validateTargetOnly)
+		if !ok {
 			return
 		}
 

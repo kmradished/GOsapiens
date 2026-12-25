@@ -68,11 +68,7 @@ func (s *Scenario) VerifySaved(ctx context.Context, report Report) error {
 		}
 	}
 
-	health, err := s.request(ctx, http.MethodGet, "/healthz", "", 200)
-	if err != nil {
-		return err
-	}
-	if err := expectFields(health, map[string]any{"status": "ok"}); err != nil {
+	if err := s.checkHealth(ctx); err != nil {
 		return err
 	}
 
