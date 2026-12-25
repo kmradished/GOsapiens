@@ -1,38 +1,194 @@
-# GOsapiens
+# GOsapiens · LinkUp
 
-## Команда
+LinkUp подбирает людей по общим интересам. Пользователь видит анонимные карточки, ставит лайк и узнаёт о взаимности. Лайк можно отозвать. Блокировка прекращает мэтч и запрещает новые лайки в обе стороны.
+
+## Оглавление
+
+[Запуск](#первый-запуск) · [Проверка LinkUp](#проверка-работающего-приложения) · [Архитектура](#как-устроен-проект) · [HTTP API](#http-api) · [Отказы](#рекомендации-и-отказы) · [Замеры](#измерения) · [Тесты](#автоматические-проверки) · [Вклад команды](#вклад-команды)
+
+[Жизненный цикл](#жизненный-цикл-сервера) · [Рекомендации и ranking](#рекомендации-и-ranking) · [Отчёты LinkUp](#отчёты-linkup) · [ЛР1–4](#предыдущие-лабораторные)
+
+## Первый запуск
+
+Нужны Docker Compose v2, Bash и curl. Для запуска проверок с хоста нужны Go 1.24+ и Python 3. Команды быстрого запуска выполняются из корня репозитория в Bash с настройками из [.env.example](.env.example).
+
+**Только для нового учебного стенда.** Команда `reset` удаляет бизнес-данные выбранной базы и загружает тестовые профили. Если данные уже есть, пропустите её.
+
+```bash
+test -f .env || cp .env.example .env
+docker compose up -d --wait db
+bash scripts/db.sh migrate
+bash scripts/db.sh reset  # только для нового учебного стенда
+docker compose up -d --build --wait --wait-timeout 40
+```
+
+При повторном запуске той же версии с сохранённой базой достаточно последней команды. Если после обновления появились новые миграции, сначала запустите БД и примените их, затем пересоберите сервисы.
+
+```bash
+docker compose up -d --wait db
+bash scripts/db.sh migrate
+docker compose up -d --build --wait --wait-timeout 40
+```
+
+Повторять `reset` не нужно. Для остановки используйте `docker compose down`. Данные PostgreSQL сохраняются в именованном томе.
+
+## Проверка работающего приложения
+
+```bash
+curl -i http://127.0.0.1:8080/healthz
+curl -i http://127.0.0.1:8080/readyz
+curl -i -H 'X-Demo-User: u1' 'http://127.0.0.1:8080/v1/me/recommendations?limit=3'
+```
+
+На исправном стенде все три запроса возвращают HTTP 200. В `/readyz` проверьте `ready=true`, `database=true` и `ranking=true`. В рекомендациях ожидаются карточки в `items`, `fallback=false` и `partial=false`. Заголовок `X-Demo-User` задаёт учебного пользователя.
+
+### Полный сценарий и проверка сохранности
+
+Команда меняет данные. Запускайте её на свежих фикстурах до ручных лайков и блокировок. Если меняли настройки подключения, укажите в `DATABASE_URL` ту же БД, которую использует backend.
+
+```bash
+export DATABASE_URL='postgres://gosapiens:gosapiens@127.0.0.1:55432/gosapiens?sslmode=disable'
+go run ./cmd/linkup-check
+docker compose up -d --no-deps --force-recreate --wait --wait-timeout 40 backend
+go run ./cmd/linkup-check -verify-saved
+```
+
+После `LinkUp passed` команда сохраняет отчёт. После пересоздания backend ожидается `Checkpoint verified`. Между проверками не сбрасывайте БД и не меняйте пары.
+
+| Кто действует | Запрос | Что проверяет `go run ./cmd/linkup-check` |
+| --- | --- | --- |
+| Первый пользователь | `GET /v1/me/recommendations`, затем дважды `PUT /v1/me/likes/{targetID}` | Кандидат исчезает из выдачи. Повторный лайк ничего не меняет |
+| Второй пользователь и обе стороны пары | Встречный `PUT /v1/me/likes/{targetID}`, затем `GET /v1/me/pairs/{targetID}` | Обе стороны видят один и тот же мэтч |
+| Первый пользователь | `DELETE /v1/me/likes/{targetID}`, повтор и новый лайк | Встречный лайк сохраняется. Мэтч снова активируется без второй записи |
+| Участник пары | `PUT /v1/me/blocks/{targetID}` | Мэтч становится неактивным. Лайки запрещены в обе стороны |
+| Пользователь с устаревшей карточкой | `PUT /v1/me/likes/{targetID}` после блокировки со стороны кандидата | HTTP 403, состояние пары прежнее |
+
+## Как устроен проект
+
+| Компонент | Порт на хосте | Назначение |
+| --- | ---: | --- |
+| [Backend](cmd/server/main.go) | 8080 | Обрабатывает HTTP-запросы, проверяет доступность зависимостей и ограничивает нагрузку |
+| [Profile API](cmd/profile-api/main.go) | 8081 | Проверяет наличие и активность профилей по HTTP перед лайком |
+| [Ranking](api/ranking/v1/ranking.proto) | 9091 | Получает по gRPC ID и счётчики общих интересов, возвращает порядок кандидатов |
+| [PostgreSQL](sql/001.sql) | 55432 | Хранит профили, реакции, блокировки и мэтчи |
+
+Два профиля образуют пару с единым ключом. В транзакции записи backend повторно проверяет профили и блокировки. Взаимные лайки активируют одну запись мэтча на пару.
+
+<details>
+<summary><strong>Структура проекта</strong></summary>
+
+- `internal/domain` — общие типы предметной области
+- `internal/discovery/interests` — подбор по общим интересам
+- `internal/discovery/available` — подбор кандидатов с ограничениями
+- `internal/likes` — проверка допустимости лайка
+- `internal/matching` — создание мэтча
+- `internal/application` — сценарии лайков, выдачи кандидатов и рекомендаций
+- `internal/memory` — хранилища профилей, взаимодействий и состояния пар в памяти
+- `internal/jsonpairs` — хранение состояния пар в JSON-байтах
+- `internal/storecontract` — общие контрактные тесты хранилищ пар
+- `internal/integration` — сквозной тест обработки лайков
+- `internal/demodata` — фикстуры учебных примеров и тестов
+- `internal/webserver` — настройки, middleware и остановка HTTP-сервера
+- `internal/postgres` — SQL-запросы и транзакции PostgreSQL
+- `internal/httpresponse` — общие JSON-ответы и ошибки HTTP
+- `internal/ranking` — реализация gRPC-сервиса ранжирования
+- `internal/rankingclient` — клиент ranking и локальная сортировка при сбое
+- `internal/rankingorder` — общие правила сортировки для сервера и клиента
+- `internal/linkupcheck` — сквозные проверки API и состояния базы данных
+- `internal/lifecycle` — освобождение ресурсов в обратном порядке
+- `cmd/ranking` — запуск gRPC-сервиса
+- `cmd/linkup-check` — запуск проверки LinkUp и сверка сохранённого состояния
+- `cmd/server` — сборка и запуск HTTP-приложения
+- `cmd/profile-api` — отдельная локальная HTTP-зависимость
+- `cmd/demo` — демонстрационный запуск контрактов A и C
+- `cmd/available-demo` — демонстрационный запуск контракта B
+- `cmd/matching-demo` — демонстрационный запуск контракта D
+
+</details>
+
+### HTTP API
+
+| Метод и путь | Действие |
+| --- | --- |
+| `GET /v1/me/discovery` | Получить доступные карточки в порядке профилей |
+| `GET /v1/me/recommendations` | Получить карточки с учётом общих интересов |
+| `PUT /v1/me/likes/{targetID}` | Поставить лайк |
+| `DELETE /v1/me/likes/{targetID}` | Отозвать свой лайк |
+| `GET /v1/me/pairs/{targetID}` | Проверить взаимность |
+| `PUT /v1/me/blocks/{targetID}` | Заблокировать пользователя |
+| `GET /v1/profiles/{profileID}` | Прочитать свой профиль |
+| `PUT /v1/profiles/{profileID}` | Изменить свой профиль с проверкой версии |
+
+Лайки, чтение пары и выдача кандидатов описаны в [HTTP-контракте ЛР3](api-contract.md). Блокировки, отзыв лайка и профили — в [HTTP-контракте ЛР4](lr4-contract.md#http). Параметры рекомендаций и поведение при сбоях приведены в разделе [Рекомендации и ranking](#рекомендации-и-ranking).
+
+### Рекомендации и отказы
+
+Backend сначала исключает недоступные профили, затем выбирает до 100 кандидатов. Общие фильмы, музыку и книги читает пакетами по 25 ID. Для допуска нужен хотя бы один подтверждённый общий интерес. Пагинация применяется после ранжирования.
+
+- **Чтение признаков.** Пакеты позволяют ограничить параллелизм и сохранить подтверждённые карточки при неполных данных (`partial=true`). Один SQL-запрос дал бы единый снимок и сократил обращения к пулу. Вернёмся к нему, если ожидание соединений начнёт заметно влиять на задержку.
+- **Отказ ranking.** Backend сортирует локально по сумме счётчиков, при равенстве по ID, и выставляет `fallback=true`. Если модель ranking станет сложнее, нужно заново сравнить качество локальной и удалённой выдачи.
+- **Отказ БД.** После обнаружения сбоя `/readyz` и бизнес-запросы возвращают 503. `/healthz` остаётся доступным. Для восстановления нужны две успешные проверки БД подряд.
+
+По умолчанию backend допускает 4 активных запроса и 8 ожидающих. Общий бюджет запроса составляет 700 мс, включая очередь. На ranking отводится до 200 мс в пределах остатка бюджета.
+
+### Измерения
+
+Четыре одновременных клиента, `limit=50`, три прогона по 200 запросов на вариант. В таблице приведены медианы прогонов.
+
+| Обработчиков на запрос | p50, мс | p95, мс | Запросов/с | Отказы | Пик параллельных чтений |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,546 | 9,271 | 773,2 | 0 | 4 |
+| 2 | 3,188 | 5,601 | 1074 | 0 | 8 |
+
+На этом стенде два обработчика снизили p95, при этом пик чтений достиг размера пула. Оставили два обработчика по умолчанию. [Условия эксперимента и все результаты](#рекомендации-и-ranking).
+
+## Автоматические проверки
+
+```bash
+go build ./...
+go test -count=1 ./...
+go vet ./...
+go test -race -count=1 ./...
+bash scripts/lr56-smoke.sh
+```
+
+Smoke запускает отдельный Compose-проект, требует свободный порт 18080 и удаляет свой стенд после проверки. Для интеграционных тестов используйте отдельную тестовую базу и задайте `TEST_DATABASE_URL`.
+
+```bash
+go test -race -tags=dbintegration -count=1 ./internal/postgres ./cmd/server -v
+```
+
+## Результаты ЛР5–6
+
+Исходный коммит для работы над запуском и остановкой — [6dcef6a](https://github.com/kmradished/GOsapiens/commit/6dcef6a2461a4678e2b0861238dbd4c1c62fd407). При принудительной остановке сервер мог закрыть пул до завершения обработчиков. В [PR #47](https://github.com/kmradished/GOsapiens/pull/47) добавлено ожидание обработчиков и монитора. Регрессионный тест — `TestManagedShutdownWaitsForRPCHandlersAndMonitor`.
+
+После [ревью Арины](https://github.com/kmradished/GOsapiens/pull/64#pullrequestreview-6506270124) в `develop` вошёл [PR #64](https://github.com/kmradished/GOsapiens/pull/64). В нём убраны лишние обёртки HTTP-сервера и обновлены тесты. [Все три проверки коммита `7aff100`](https://github.com/kmradished/GOsapiens/actions/runs/51762544281) прошли успешно — Go checks, PostgreSQL integration и Compose lifecycle.
+
+Для [коммита `5cbdc28`](https://github.com/kmradished/GOsapiens/commit/5cbdc287010eb2514776cfd3c7bf992cc5ae6c85) после слияния PR #63 прошли [все три проверки CI](https://github.com/kmradished/GOsapiens/actions/runs/51752440887) — Go checks, PostgreSQL integration и Compose lifecycle.
+
+[CI проверенной сборки от 12 декабря](https://github.com/kmradished/GOsapiens/actions/runs/48982524449) · [Повторный прогон 15 декабря](#отчёты-linkup) · [Все запуски CI](https://github.com/kmradished/GOsapiens/actions/workflows/go.yml)
+
+## Вклад команды
+
+| Доработка | Автор | Задача | PR | Review |
+| --- | --- | --- | --- | --- |
+| gRPC-контракт и сервер ranking | Полина | [#41](https://github.com/kmradished/GOsapiens/issues/41) | [#45](https://github.com/kmradished/GOsapiens/pull/45) | [Даша](https://github.com/kmradished/GOsapiens/pull/45#pullrequestreview-6153094679) |
+| gRPC-клиент, fallback и команда LinkUp | Арина | [#43](https://github.com/kmradished/GOsapiens/issues/43) | [#46](https://github.com/kmradished/GOsapiens/pull/46) | [Полина](https://github.com/kmradished/GOsapiens/pull/46#pullrequestreview-6204530474) |
+| Общий запуск, readiness, лимиты запросов, shutdown и Compose | Марго | [#44](https://github.com/kmradished/GOsapiens/issues/44) | [#47](https://github.com/kmradished/GOsapiens/pull/47) | [Арина](https://github.com/kmradished/GOsapiens/pull/47#pullrequestreview-6259571573) |
+| Рекомендации, workers, общая интеграция и измерения | Даша | [#42](https://github.com/kmradished/GOsapiens/issues/42) | [#48](https://github.com/kmradished/GOsapiens/pull/48) | [Марго](https://github.com/kmradished/GOsapiens/pull/48#pullrequestreview-6313021013) |
 
 - Полина (`@polisha067`)
 - Даша (`@klarty-n`)
 - Марго (`@kmradished`)
 - Арина (`@arina280607-cell`)
 
-## ЛР5–6 запуск и жизненный цикл
+## Жизненный цикл сервера
+
+<details>
+<summary><strong>Настройки, очередь запросов, readiness и остановка</strong></summary>
 
 Исходный commit работы Марго — `6dcef6a2461a4678e2b0861238dbd4c1c62fd407`,
 с ranking Полины. Существующие таблицы, бизнес-маршруты и DTO сохраняются.
-
-### Новый учебный стенд
-
-Нужны Docker Compose v2; для проверочного сценария — Bash, curl и Python 3.
-Вне контейнеров используется Go 1.24.0 или новее.
-
-```bash
-cp .env.example .env
-docker compose up -d --wait db
-bash scripts/db.sh migrate
-bash scripts/db.sh reset
-docker compose up -d --build --wait --wait-timeout 40
-curl -i http://127.0.0.1:8080/healthz
-curl -i http://127.0.0.1:8080/readyz
-```
-
-Reset очищает бизнес-данные только БД выбранного Compose-проекта и загружает
-учебные фикстуры. Его выполняют при подготовке тестовых данных. Повторный запуск,
-восстановление зависимостей и пересоздание backend выполняются без reset.
-Имена сервисов используются во внутренней сети, порты опубликованы только на
-127.0.0.1. БД сохраняется в именованном volume. У backend exec-entrypoint и
-10 секунд на остановку контейнера: graceful shutdown, принудительная отмена и cleanup.
 
 ### Настройки и допуск запросов
 
@@ -103,16 +259,12 @@ request handlers and monitor stopped; при превышении срока —
 сохраняются через errors.Join/errors.Is. Если родительский контекст отменён
 к концу setup, стек ресурсов не передаётся наружу.
 
-### Проверки
+</details>
 
-```bash
-go build ./...
-go test -count=1 ./...
-go vet ./...
-go test -race -count=1 ./...
-TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./internal/postgres ./cmd/server -v
-bash scripts/lr56-smoke.sh
-```
+<details>
+<summary><strong>Проверки жизненного цикла, найденные дефекты и результаты CI</strong></summary>
+
+### Проверка через Docker Compose
 
 Smoke создаёт отдельный Compose-проект с новыми volumes. Backend опубликован
 на `127.0.0.1:18080`, этот порт должен быть свободен. Для остальных сервисов
@@ -156,7 +308,7 @@ Compose smoke проверяет настоящую ручку `/v1/me/recommend
 порядок страниц и fallback при отказе и восстановлении ranking. Поведение
 partial и отказ БД после чтения окна покрыты тестами сервиса и HTTP-обработчика.
 Измерения последовательного и конкурентного вариантов с параметрами и
-фактическими результатами приведены в разделе «Рекомендации и измерения — Даша».
+фактическими результатами приведены в [отчёте по рекомендациям](#рекомендации-и-ranking).
 
 Полный LinkUp выполнен Ариной 12.12.2026 на общей сборке
 [`3ecb66d`](https://github.com/kmradished/GOsapiens/commit/3ecb66d8ed4f00caeec7364ce5f7205e3f27cd3d).
@@ -165,7 +317,7 @@ partial и отказ БД после чтения окна покрыты те�
 без reset режим `-verify-saved` подтвердил сохранность состояния и версий
 строк, а также единственность мэтча. Для отказа БД сопоставлены HTTP 503,
 readiness и запись лога с request ID `199`. Команды и подробные результаты
-записаны в разделе Арины ниже.
+записаны в [отчёте LinkUp](#отчёты-linkup).
 
 Проверенная версия `develop` с результатами общего прогона —
 [`9be2894ae0741f58a93e40a347677c7d7991111d`](https://github.com/kmradished/GOsapiens/commit/9be2894ae0741f58a93e40a347677c7d7991111d).
@@ -178,525 +330,12 @@ readiness и запись лога с request ID `199`. Команды и под
 | PostgreSQL integration: тесты на настоящей БД с race | [PASS](https://github.com/kmradished/GOsapiens/actions/runs/48982524449/job/150658470880) |
 | Compose lifecycle: сборка контейнеров и smoke | [PASS](https://github.com/kmradished/GOsapiens/actions/runs/48982524449/job/150658470941) |
 
-### Вклад и ревью ЛР5–6
+</details>
 
-| Доработка | Автор | Задача | PR | Review |
-| --- | --- | --- | --- | --- |
-| gRPC-контракт и сервер ranking | Полина | [#41](https://github.com/kmradished/GOsapiens/issues/41) | [#45](https://github.com/kmradished/GOsapiens/pull/45) | [Даша](https://github.com/kmradished/GOsapiens/pull/45#pullrequestreview-6153094679) |
-| gRPC-клиент, fallback и команда LinkUp | Арина | [#43](https://github.com/kmradished/GOsapiens/issues/43) | [#46](https://github.com/kmradished/GOsapiens/pull/46) | [Полина](https://github.com/kmradished/GOsapiens/pull/46#pullrequestreview-6204530474) |
-| Общий запуск, readiness, лимиты запросов, shutdown и Compose | Марго | [#44](https://github.com/kmradished/GOsapiens/issues/44) | [#47](https://github.com/kmradished/GOsapiens/pull/47) | [Арина](https://github.com/kmradished/GOsapiens/pull/47#pullrequestreview-6259571573) |
-| Рекомендации, workers, общая интеграция и измерения | Даша | [#42](https://github.com/kmradished/GOsapiens/issues/42) | [#48](https://github.com/kmradished/GOsapiens/pull/48) | [Марго](https://github.com/kmradished/GOsapiens/pull/48#pullrequestreview-6313021013) |
+## Рекомендации и ranking
 
-Результаты финального прогона Арины добавлены в README
-[коммитом `9be2894`](https://github.com/kmradished/GOsapiens/commit/9be2894ae0741f58a93e40a347677c7d7991111d).
-
-## PostgreSQL для ЛР4
-
-Общие договорённости команды: [контракт ЛР4](lr4-contract.md).
-Исходная сборка ЛР3 — commit `efe8ce6921ef0fd721497a1af3c922e1c0359d56`.
-Сервер `cmd/server` использует PostgreSQL для лайков, мэтчей, блокировок, профилей
-и выдачи кандидатов. Profile API читает id и active из той же PostgreSQL и проверяет
-профили перед записью лайка. Store.Like повторно проверяет оба профиля и
-блокировки внутри транзакции записи.
-
-Для ЛР4 нужны Go 1.24.0 или новее и Docker Compose. Версия Go и pgx совпадают
-с примером Lab04 преподавателя. ORM и библиотека миграций не используются.
-
-Запуск отдельной локальной учебной БД:
-
-```bash
-docker compose up -d --wait db
-bash scripts/db.sh migrate
-bash scripts/db.sh reset
-export DATABASE_URL='postgres://gosapiens:gosapiens@127.0.0.1:55432/gosapiens?sslmode=disable'
-```
-
-`migrate` применяет номерные SQL и записывает их в schema_migrations;
-повтор пропускает применённые номера. Схема 001 из ЛР4 принимается без потери
-данных. Следующие изменения добавляются новой номерной миграцией.
-`reset` удаляет бизнес-данные локальной учебной
-БД и загружает фикстуры. Эти скрипты используют только БД из compose.yaml.
-Для собственной PostgreSQL примените те же SQL через psql и задайте свой URL.
-Пароли в Compose предназначены для локального учебного запуска.
-
-Фикстуры сохраняют порядок кандидатов ЛР3. Для u1 нет исходящих Like, u7
-заблокировал u1. Дополнительно u2 лайкнул u5, а у u4/u6 уже есть активный мэтч.
-Пары без реакций можно проверять на u1/u2. Данные сохраняются в Docker volume
-между остановками; `docker compose stop db` останавливает БД.
-
-Проверки на настоящей PostgreSQL:
-
-```bash
-TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./internal/postgres -v
-```
-
-Тесты создают и удаляют только собственные schemas; нужны права CREATE SCHEMA.
-При отсутствии TEST_DATABASE_URL обязательная команда падает, а не делает Skip.
-Проверяются миграция/фикстуры, UNIQUE/FK/CHECK, захват существующей и ещё не
-созданной пары, отмена ожидания и откат промежуточной записи. Тесты конкурентных
-`Like`/`Block` и `Like`/`Unlike` проверяют оба порядка команд и подтверждают
-ожидание блокировки через `pg_blocking_pids`.
-CI запускает эту команду с сервисом PostgreSQL.
-
-### Профиль с проверкой версии
-
-Задача Полины [#33](https://github.com/kmradished/GOsapiens/issues/33).
-Маршруты GET и PUT `/v1/profiles/{profileID}` регистрирует `profilehttp.NewHandler`.
-Общая сборка использует действующий middleware `X-Demo-User`.
-
-```bash
-go test ./internal/profilehttp
-TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./internal/postgres -run 'Profile'
-```
-
-## HTTP-приложение — ЛР4
-
-Нужен Go 1.24.0 или новее. Команды выполняются из корня репозитория.
-Приложение и Profile API запускаются в двух терминалах; публичные API не используются.
-
-Первый терминал — локальная зависимость. Задай тот же `DATABASE_URL`,
-который использует backend, после миграций и загрузки фикстур:
-
-```bash
-go run ./cmd/profile-api
-```
-
-Во втором терминале задай `DATABASE_URL`, как указано выше, и запусти приложение:
-
-```bash
-go run ./cmd/server
-```
-
-Приложение слушает `127.0.0.1:8080`, Profile API — `127.0.0.1:8081`.
-Проверка запуска: `curl -i http://127.0.0.1:8080/healthz`.
-Перед бизнес-сценарием дождитесь 200 от `http://127.0.0.1:8080/readyz`.
-Настройки адресов, бюджетов и лимитов описаны в [API-контракте](api-contract.md#конфигурация-и-ресурсы).
-Пример с другими адресами:
-
-```bash
-go run ./cmd/profile-api -addr 127.0.0.1:9091
-# В другом терминале:
-HTTP_ADDR=127.0.0.1:9090 PROFILE_URL=http://127.0.0.1:9091 go run ./cmd/server
-```
-
-Фикстуры PostgreSQL для backend и Profile API находятся в `sql/reset.sql`:
-
-| ID | Состояние |
-| --- | --- |
-| `u1` | Текущий пользователь в примерах |
-| `u6`, `u2`, `u5`, `u4` | Активные кандидаты для `u1` в таком порядке |
-| `u3` | Неактивный профиль |
-| `u7` | Активный профиль, заблокировавший `u1` |
-
-У всех профилей есть фильм `Dune`. Поэтому для `u1` с `interest=Dune&limit=2`
-первая страница содержит `u6`, `u2`, вторая — `u5`, `u4`.
-У `u1` на старте нет исходящих лайков, просмотров и дизлайков.
-
-| Маршрут | Use case и прежняя логика | Автор |
-| --- | --- | --- |
-| `PUT /v1/me/likes/{targetID}` | `LikeContext`: допуск из ЛР1, чистый `DecideLike` из ЛР2, транзакция PostgreSQL | Арина; проверка допуска и HTTP-профили — Полина |
-| `GET /v1/me/pairs/{targetID}` | `PairMatched`: чтение сохранённой пары без записи | Арина |
-| `GET /v1/me/discovery` | `DiscoveryService.Discover`: правила `available`/`interests` из ЛР1, фильтр, страницы и актуальные Like | Даша |
-| `DELETE /v1/me/likes/{targetID}` | Отзыв собственного лайка и деактивация мэтча | Марго |
-| `PUT /v1/me/blocks/{targetID}` | Блокировка и деактивация мэтча | Даша |
-| `GET /v1/profiles/{profileID}`, `PUT /v1/profiles/{profileID}` | Чтение и изменение своего профиля с проверкой версии | Полина |
-| Общая сборка | Один store для всех маршрутов, конфигурация, middleware, HTTP-сервер и его остановка | Марго |
-
-Сценарий проверяет выдачу, лайк и повтор, мэтч, отзыв, блокировку, редактирование
-профиля, отказ при старой версии и ошибки Profile API. Запусти его в третьем
-терминале после загрузки фикстур:
-
-```bash
-bash scripts/lr4-demo.sh
-```
-
-Перед повтором восстанови учебные данные командой `bash scripts/db.sh reset`.
-Для других адресов задай переменные `APP_URL` и `PROFILE_URL` перед запуском скрипта.
-
-Чтобы проверить сохранность, после успешного сценария перезапусти только
-`cmd/server` с тем же `DATABASE_URL`, затем выполни:
-
-```bash
-bash scripts/lr4-demo.sh after-restart
-```
-
-Скрипт проверит, что изменение профиля и блокировка сохранились. Так же можно
-проверить второй экземпляр сервера с той же БД. Запусти его с
-`HTTP_ADDR=127.0.0.1:8082 go run ./cmd/server` и передай его адрес скрипту:
-
-```bash
-APP_URL=http://127.0.0.1:8082 bash scripts/lr4-demo.sh after-restart
-```
-
-`X-Demo-User` — учебная идентичность, которую клиент может подставить самостоятельно.
-Отсутствующий или неверный заголовок даёт `400`; предметные проверки остаются в приложении.
-Каждый ответ получает серверный `X-Request-ID`; журналы содержат этот ID, метод,
-путь, статус, длительность, а при ошибке — внутреннюю причину с тем же ID.
-
-Для остановки приложения нажми `Ctrl+C` в его терминале. Оно ждёт активные запросы
-до `SHUTDOWN_TIMEOUT`, затем принудительно закрывает соединения и сообщает об ошибке,
-если времени не хватило. Команда `go build -o /tmp/gosapiens-server ./cmd/server`
-создаёт отдельный бинарник для проверки `SIGTERM`: запускай его вместо `go run`.
-
-## gRPC-сервис ranking — ЛР5–6
-
-Сервис `ranking.v1.RankingService` принимает до 100 кандидатов за один вызов
-`Rank`. Идентификаторы должны быть уникальными и содержать хотя бы один
-непробельный символ. Три счётчика общих интересов должны быть неотрицательными.
-Пропущенный счётчик равен нулю, пустой пакет даёт пустой результат. Ошибки
-входных данных возвращаются со статусом `InvalidArgument`.
-
-Фильмы, музыка и книги имеют одинаковый вес. Каждый общий интерес добавляет один
-балл. Сервис возвращает все переданные ID ровно по одному, от большего балла к
-меньшему. При равном балле ID идут в лексикографическом порядке.
-
-Запустите сервис из корня проекта.
-
-```bash
-go run ./cmd/ranking -addr 127.0.0.1:9091
-```
-
-В другом терминале можно проверить порядок через `grpcurl`.
-
-```bash
-grpcurl -plaintext -import-path . -proto api/ranking/v1/ranking.proto \
-  -d '{"candidates":[{"candidateId":"u2","commonMusicCount":1},{"candidateId":"u1","commonMoviesCount":1,"commonBooksCount":1}]}' \
-  127.0.0.1:9091 ranking.v1.RankingService/Rank
-```
-
-Результат — `["u1", "u2"]` с баллами 2 и 1. Если повысить
-`commonMusicCount` у `u2` до 3, результат будет `["u2", "u1"]`.
-
-```bash
-go test -count=1 ./internal/ranking -v
-go test -race -count=1 ./...
-```
-
-В `internal/rankingtest` сервер `UnavailableServer` возвращает
-`Unavailable`. `NewBlockingServer` позволяет дождаться `Started()`
-перед остановкой backend, продолжить RPC через `Release()` или дождаться
-подтверждения отмены через `Canceled()`.
-
-Чтобы обновить Go-код после изменения схемы, установите `protoc` и добавьте
-генераторы `protoc-gen-go` v1.36.5 и `protoc-gen-go-grpc` v1.5.1 в `PATH`.
-
-```bash
-protoc --go_out=. --go_opt=paths=source_relative \
-  --go-grpc_out=. --go-grpc_opt=paths=source_relative api/ranking/v1/ranking.proto
-```
-
-## Структура проекта
-
-- `internal/domain` — общие типы предметной области
-- `internal/discovery/interests` — подбор по общим интересам
-- `internal/discovery/available` — подбор кандидатов с ограничениями
-- `internal/likes` — проверка допустимости лайка
-- `internal/matching` — создание мэтча
-- `internal/application` — общий сервис обработки лайка
-- `internal/memory` — хранилища профилей, взаимодействий и состояния пар в памяти
-- `internal/jsonpairs` — хранение состояния пар в JSON-байтах
-- `internal/storecontract` — общие контрактные тесты хранилищ пар
-- `internal/integration` — сквозной тест обработки лайков
-- `internal/demodata` — фикстуры учебных примеров и тестов
-- `internal/webserver` — настройки, middleware и остановка HTTP-сервера
-- `internal/postgres` — операции хранилища ЛР4
-- `cmd/server` — сборка и запуск HTTP-приложения
-- `cmd/profile-api` — отдельная локальная HTTP-зависимость
-- `cmd/demo` — демонстрационный запуск контрактов A и C
-- `cmd/available-demo` — демонстрационный запуск контракта B
-- `cmd/matching-demo` — демонстрационный запуск контракта D
-
-## Проверка лайка
-
-Проверяет возможность поставить лайк кандидату.
-Возвращает разрешение или причину отказа: лайк себе, отсутствующий
-или неактивный профиль, блокировка.
-Ошибка хранилища возвращается отдельно.
-
-Повторный Like допускается; отсутствие изменений и пропуск `Save`
-определяет application-слой.
-
-Реализация: `internal/likes`, хранилище: `internal/memory/like_state.go`.
-
-## Создание мэтча — контракт D
-
-Исполнитель: @arina280607-cell. Задача: #4.
-
-Service.Resolve принимает два непустых различных ID пользователей
-и определяет результат по сохранённым реакциям:
-
-- при отсутствии взаимных лайков возвращается waiting_for_like;
-- при взаимных лайках создаётся и сохраняется мэтч — match_created;
-- существующий мэтч повторно не сохраняется — match_already_exists.
-
-Реакции имеют направление. Мэтч является общей связью:
-пары u1–u10 и u10–u1 обозначают один мэтч.
-Существующий мэтч подтверждает ранее состоявшиеся взаимные лайки.
-
-Service.FullProfile выдаёт полный профиль только при наличии
-сохранённого мэтча. Доступ предоставляется обоим пользователям.
-
-Реализация включает бизнес-функцию Decide, Service, интерфейс
-DataSource и in-memory хранилище Interactions.
-Ошибки источника возвращаются отдельно от бизнес-результата;
-при оборачивании через %w сохраняется причина ошибки.
-
-Запуск демонстрации: `go run ./cmd/matching-demo`.
-
-Проверки: `go test ./...` и `go vet ./...`.
-
-## Подбор по общим интересам
-
-Пакет `internal/discovery/interests` реализует подбор активных пользователей,
-у которых с текущим пользователем совпадает хотя бы один фильм, музыкальный
-интерес или книга.
-
-Правила контракта:
-
-- текущий пользователь исключается из результата;
-- неактивные анкеты исключаются;
-- пользователи без общих интересов исключаются;
-- повторяющиеся интересы не создают дубликаты;
-- порядок кандидатов сохраняется;
-- результат содержит только ID кандидата и общие интересы, без имени и фотографии;
-- отсутствие подходящих кандидатов возвращается как корректный пустой список;
-- ошибки источника данных возвращаются отдельно от пустого результата.
-
-Реализация разделена на чистую бизнес-функцию, Service, интерфейс источника
-профилей и in-memory источник данных.
-
-## Подбор доступных кандидатов
-
-Пакет `internal/discovery/available` формирует список кандидатов, которых ещё
-можно показать текущему пользователю.
-
-Из результата исключаются:
-
-- сам пользователь;
-- неактивные анкеты;
-- заблокированные пользователи;
-- уже просмотренные анкеты;
-- пользователи, которым уже поставили лайк или дизлайк.
-
-Если доступных кандидатов нет, возвращается пустой список без ошибки. Service
-получает профили и ограничения через интерфейсы, а правила отбора находятся в
-отдельной функции.
-
-## Выдача кандидатов — ЛР3
-
-`GET /v1/me/discovery` → `DiscoveryService.Discover` → правила подбора из ЛР1,
-фильтр и пагинация. Автор @klarty-n. Запрос требует `X-Demo-User` и пустое тело
-
-- `interest` необязателен. Точное совпадение среди общих фильмов, музыки или книг
-  Пробелы по краям удаляются, регистр сохраняется, пустое значение даёт `400`
-- `limit` от 1 до 50, по умолчанию 20. `offset` от 0, по умолчанию 0
-  Оба параметра целые. Фильтр и исключения, включая исходящие лайки,
-  применяются до пагинации. Порядок профилей сохраняется
-
-Неизвестные, повторённые и некорректные параметры дают `400 invalid_query`
-Ответ `200` содержит только анонимные карточки. Пустая страница даёт `items: []`
-
-```json
-{"items":[{"candidate_id":"u6","common_movies":["Dune"],"common_music":[],"common_books":[]}],"limit":1,"offset":0}
-```
-
-Ошибки имеют поля `code` и `message`. Коды `invalid_query`, `invalid_body` и
-`invalid_demo_user` дают `400`, `profile_not_found` — `404`, `internal_error` — `500`
-
-Команды для общего сервера с чистым состоянием и четырьмя кандидатами `u6`,
-`u2`, `u5`, `u4` для `u1` с общим фильмом `Dune`. Укажи адрес сервера в `base`
-
-```bash
-base=http://localhost:8080
-curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=0" # 200, u6 и u2
-curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=2" # 200, u5 и u4
-curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=4" # 200, items: []
-curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?limit=0" # 400, invalid_query
-curl -i -X PUT -H 'X-Demo-User: u1' "$base/v1/me/likes/u6" # 200, changed: true
-curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=0" # 200, u2 и u5
-```
-
-## Обработка лайка — ЛР2
-
-Исполнитель: @klarty-n
-
-`internal/application.Service` получает `LikeChecker`, `PairStore` и
-`DecideLikeFunc` через конструктор. Метод `Like(actorID, targetID)` сначала
-проверяет допуск, затем создаёт канонический `domain.PairKey` и загружает
-`domain.PairState`. Если пара ещё не сохранена (`found=false`), используется
-нулевое состояние
-
-После вызова `DecideLikeFunc` сервис сохраняет новое состояние ровно один раз
-при `Changed=true`. При `Changed=false` запись не выполняется. Успешный
-результат изменения возвращается только после успешного `Save`
-
-При отказе проверки сервис возвращает `LikeDeniedError` с причиной отказа
-При технической ошибке `Check`, `Load`, `DecideLikeFunc` или `Save` результат
-равен `domain.LikeDecision{}`, а исходная ошибка доступна через `errors.Is`
-
-Тесты в `internal/application/service_test.go` используют fake-зависимости:
-проверяют обычный Like и канонический ключ, отсутствие пары, повтор без `Save`,
-отказ допуска, ошибки `Load` и `Save`, а также успешный повтор после устранения
-ошибки сохранения. Запуск: `go test ./internal/application`
-
-Чистая функция `matching.DecideLike` вычисляет новое состояние пары и признаки
-`Changed`, `Matched`, `MatchedNow`. Ответный Like создаёт взаимность с
-`MatchedNow=true`, а повторы возвращают `Changed=false` и `MatchedNow=false`.
-Функция не обращается к хранилищам и не изменяет входное состояние.
-
-## Хранение состояния пары — ЛР2
-
-Исполнитель: @kmradished. Задача: #14.
-
-Реализованы два адаптера `application.PairStore`:
-
-- `memory.PairStore` хранит состояния в map по ключу `domain.PairKey`;
-- `jsonpairs.PairStore` хранит JSON-байты: `Save` выполняет `json.Marshal`,
-  `Load` — `json.Unmarshal`.
-
-Отсутствующая пара возвращает `found=false` без ошибки. Повторный `Save`
-полностью заменяет состояние. Разные пары независимы. Невалидный ключ
-возвращает `domain.ErrInvalidPair` без изменения сохранённых данных.
-
-Оба адаптера проходят общий набор тестов `internal/storecontract.Check`.
-
-## Сквозной тест — ЛР2
-
-`TestScenario` в `internal/integration/scenario_test.go` объединяет реальные
-`application.Service`, `likes.Service`, `matching.DecideLike` и memory-хранилища.
-
-Проверяется последовательность:
-
-- первый Like сохраняет состояние;
-- повторный Like не вызывает новый `Save`;
-- ответный Like создаёт взаимность с `MatchedNow=true`;
-- повтор после взаимности не вызывает новый `Save` и возвращает `MatchedNow=false`.
-
-После каждого шага проверяются сохранённое состояние пары
-и количество вызовов `Save`: 1, 1, 2, 2.
-
-## Запуск
-
-Контракты A и C:
-
-```bash
-go run ./cmd/demo
-```
-
-Контракт B:
-
-```bash
-go run ./cmd/available-demo
-```
-
-Контракт D:
-
-```bash
-go run ./cmd/matching-demo
-```
-
-## Тесты
-
-```bash
-test -z "$(gofmt -l .)"
-go build ./...
-go test -count=1 ./...
-go vet ./...
-go test -race -count=1 ./...
-```
-
-Отдельный запуск сквозного теста:
-
-```bash
-go test -count=1 ./internal/integration -run TestScenario -v
-```
-
-Сквозной HTTP-сценарий, отказы зависимости и отмена клиентского запроса:
-
-```bash
-go test -count=1 ./cmd/server -run TestHTTP -v
-```
-
-Два application-сервиса на одном store: 64 одновременных Like с повторами и
-встречными реакциями дают две записи и ровно один `MatchedNow`:
-
-```bash
-go test -race -count=1 ./internal/integration -run TestConcurrentLikesAcrossServices -v
-```
-
-Ожидание активного запроса при Shutdown, принудительное закрытие после grace
-и задержанное тело запроса проверяются без Sleep, с каналами и watchdog:
-
-```bash
-go test -count=1 ./internal/webserver -run 'TestRunShutdown|TestServerLimitsDelayedRequestBody' -v
-```
-
-CI запускает форматирование, сборку, тесты, vet и race:
-[Go CI](https://github.com/kmradished/GOsapiens/actions/workflows/go.yml).
-
-## ЛР2: допуск Like - Полина
-
-Вызывайте `likes.Service.Check(ctx, actorID, targetID)` для проверки допуска:
-лайк себе, отсутствующий или неактивный профиль и блокировка в любую сторону
-возвращают отказ. Повторный Like проходит без проверки `HasReaction`;
-успешный no-op без новой записи определяет application-слой.
-Отсутствующий профиль обозначается `domain.ErrProfileNotFound`,
-причины технических ошибок доступны через `errors.Is`
-
-Проверка: `go test ./internal/likes ./internal/memory`
-
-## ЛР3 Полина: локальный Profile API
-
-Запустите зависимость отдельным процессом с тем же `DATABASE_URL`, что и backend,
-после миграций и загрузки фикстур:
-
-```bash
-go run ./cmd/profile-api
-```
-
-`GET /profiles/u1` возвращает `{"id":"u1","active":true}`. Оба поля обязательны.
-Активные профили — `u1`, `u2`, `u4`, `u5`, `u6`, `u7`. Профиль `u3` неактивен
-Неизвестный ID даёт 404
-
-Режим можно задать флагом `-mode` при запуске или переключить на работающем сервере:
-
-```bash
-curl -i -X PUT http://127.0.0.1:8081/_mode/slow
-curl -i http://127.0.0.1:8081/profiles/u1
-curl -i -X PUT http://127.0.0.1:8081/_mode/ok
-```
-
-| Режим | Ответ Profile API |
-| --- | --- |
-| `ok` | Актуальный профиль из PostgreSQL |
-| `missing` | 404 |
-| `error` | 500 |
-| `slow` | Задержка с учётом отмены запроса |
-| `large` | JSON больше лимита клиента |
-
-Флаги сервера по умолчанию — `-addr 127.0.0.1:8081`, `-mode ok`,
-`-slow-delay 2s`, `-large-bytes 8192`
-
-В `cmd/server` в `profileapi.NewClient` передаются настроенный base URL,
-общий `*http.Client` с таймаутом `600ms` и лимит `4096` байт.
-Клиент используется в `likes.NewService` как источник профилей.
-`Check` получает контекст команды с общим бюджетом `700ms`.
-Ошибка `domain.ErrProfileNotFound` превращается в отказ `profile_not_found`
-Технические ошибки распознаются через `errors.Is(err, profileapi.ErrDependency)`
-Причина таймаута или отмены доступна через `errors.Is` и `errors.As`
-
-## Issue, PR и review — ЛР3
-
-| Участница | Issue | PR | Review |
-| --- | --- | --- | --- |
-| Полина | [#22](https://github.com/kmradished/GOsapiens/issues/22) | [#26](https://github.com/kmradished/GOsapiens/pull/26) | [Даша](https://github.com/kmradished/GOsapiens/pull/26#pullrequestreview-5830854295) |
-| Арина | [#23](https://github.com/kmradished/GOsapiens/issues/23) | [#21](https://github.com/kmradished/GOsapiens/pull/21) | [Полина](https://github.com/kmradished/GOsapiens/pull/21#pullrequestreview-5831806415) |
-| Даша | [#24](https://github.com/kmradished/GOsapiens/issues/24) | [#28](https://github.com/kmradished/GOsapiens/pull/28) | [Марго](https://github.com/kmradished/GOsapiens/pull/28#pullrequestreview-5827013696) |
-| Марго | [#25](https://github.com/kmradished/GOsapiens/issues/25) | [#27 — CI](https://github.com/kmradished/GOsapiens/pull/27), [#29 — store и HTTP-обвязка](https://github.com/kmradished/GOsapiens/pull/29) | [Арина](https://github.com/kmradished/GOsapiens/pull/29#pullrequestreview-5831473166) |
-
-При сдаче команда указывает точный commit итоговой сборки и ссылку на его
-успешный CI. Текущий commit можно узнать командой `git rev-parse HEAD`.
-## ЛР5–6. Рекомендации и измерения — Даша
+<details>
+<summary><strong>Отбор кандидатов, пакетное чтение и проверки выдачи</strong></summary>
 
 `GET /v1/me/recommendations` принимает `X-Demo-User` и параметры
 `interest`, `limit` (1–50, по умолчанию 20) и `offset` (от 0).
@@ -776,7 +415,12 @@ bash scripts/lr56-smoke.sh
 `go run ./cmd/linkup-check` прошёл на том же стенде по реальной ручке
 от рекомендации `u2` до взаимного мэтча, отзыва лайка и блокировки.
 
-### Измерения
+</details>
+
+<details>
+<summary><strong>Бенчмарк и полная таблица измерений</strong></summary>
+
+### Условия эксперимента
 
 ```sh
 go test -p 1 -ldflags='-s -w' -tags=dbintegration ./internal/postgres -run '^$' -bench '^BenchmarkRecommendations$' -benchtime=200x -count=3 -cpu 4
@@ -818,20 +462,72 @@ worker увеличили пропускную способность во вс�
 и сохраняем последовательный режим для проверки на стенде с общей
 нагрузкой на PostgreSQL.
 
-## ЛР5–6: клиент ranking и сценарий LinkUp — Арина
+</details>
 
-Исполнитель: @arina280607-cell.
-Задача: [#43](https://github.com/kmradished/GOsapiens/issues/43).
-Ревью: Полина (@polisha067).
+<details>
+<summary><strong>Контракт gRPC, запуск ranking и генерация кода</strong></summary>
+
+### gRPC-сервис ranking — ЛР5–6
+
+Сервис `ranking.v1.RankingService` принимает до 100 кандидатов за один вызов
+`Rank`. Идентификаторы должны быть уникальными и содержать хотя бы один
+непробельный символ. Три счётчика общих интересов должны быть неотрицательными.
+Пропущенный счётчик равен нулю, пустой пакет даёт пустой результат. Ошибки
+входных данных возвращаются со статусом `InvalidArgument`.
+
+Фильмы, музыка и книги имеют одинаковый вес. Каждый общий интерес добавляет один
+балл. Сервис возвращает все переданные ID ровно по одному, от большего балла к
+меньшему. При равном балле ID идут в лексикографическом порядке.
+
+Запустите сервис из корня проекта.
+
+```bash
+go run ./cmd/ranking -addr 127.0.0.1:9091
+```
+
+В другом терминале можно проверить порядок через `grpcurl`.
+
+```bash
+grpcurl -plaintext -import-path . -proto api/ranking/v1/ranking.proto \
+  -d '{"candidates":[{"candidateId":"u2","commonMusicCount":1},{"candidateId":"u1","commonMoviesCount":1,"commonBooksCount":1}]}' \
+  127.0.0.1:9091 ranking.v1.RankingService/Rank
+```
+
+Сервис вычисляет баллы внутри ranking. В этом примере `u1` получает 2 балла, а `u2` — 1. В ответе передаются только ID в порядке ранжирования.
+
+```json
+{"candidateIds": ["u1", "u2"]}
+```
+
+Если увеличить `commonMusicCount` у `u2` до 3, порядок изменится на `["u2", "u1"]`.
+
+```bash
+go test -count=1 ./internal/ranking -v
+go test -race -count=1 ./...
+```
+
+В `internal/rankingtest` сервер `UnavailableServer` возвращает
+`Unavailable`. `NewBlockingServer` позволяет дождаться `Started()`
+перед остановкой backend, продолжить RPC через `Release()` или дождаться
+подтверждения отмены через `Canceled()`.
+
+Чтобы обновить Go-код после изменения схемы, установите `protoc` и добавьте
+генераторы `protoc-gen-go` v1.36.5 и `protoc-gen-go-grpc` v1.5.1 в `PATH`.
+
+```bash
+protoc --go_out=. --go_opt=paths=source_relative \
+  --go-grpc_out=. --go-grpc_opt=paths=source_relative api/ranking/v1/ranking.proto
+```
 
 ### Клиент ranking
 
 Пакет `internal/rankingclient` реализует переиспользуемый gRPC-клиент.
 
-`NewGRPC(target, timeout)` создаёт одно соединение. Все вызовы `Rank`
-используют его повторно, включая конкурентные запросы. Создание клиента
-не подтверждает доступность сервиса: подключение происходит при RPC.
-Общая сборка закрывает клиент через `Close` после завершения обработчиков.
+В [cmd/server](cmd/server/main.go) backend создаёт одно соединение через `grpc.NewClient` и передаёт его в `rankingv1.NewRankingServiceClient`. Монитор вызывает `Rank` напрямую. Для рекомендаций тот же клиент передаётся в `rankingclient.NewWithService`, который добавляет таймаут и локальную сортировку при сбое.
+
+Соединение используется повторно, в том числе при одновременных запросах. Доступность ranking подтверждает успешный RPC. При остановке backend дожидается завершения обработчиков и монитора, затем вызывает `conn.Close` при освобождении ресурсов.
+
+Для отдельного запуска клиента в пакете есть `rankingclient.NewGRPC`. Этот конструктор создаёт собственное соединение.
 
 Кандидат содержит ID и три неотрицательных счётчика общих интересов.
 Имена, описания и фотографии в ranking не передаются.
@@ -860,6 +556,13 @@ Deadline RPC ограничен timeout клиента и оставшимся �
 
 `Partial` не входит в результат клиента. Полноту признаков определяет
 сервис рекомендаций независимо от использования fallback.
+
+</details>
+
+## Отчёты LinkUp
+
+<details>
+<summary><strong>Сущности, сценарии, подготовка данных и сохранность результата</strong></summary>
 
 ### Предметная область и потребители
 
@@ -937,7 +640,7 @@ ranking и Profile API. DATABASE_URL проверяющей команды до�
 Профиль u3 должен оставаться неактивным.
 
 Подготовка БД и восстановление учебных фикстур описаны в разделе
-«PostgreSQL для ЛР4». Проверяющая команда сама не выполняет reset.
+[PostgreSQL для ЛР4](#предыдущие-лабораторные). Проверяющая команда сама не выполняет reset.
 
 Ожидаемый сценарием ответ рекомендаций содержит items, limit, offset,
 fallback и partial. Карточки содержат candidate_id и анонимные признаки.
@@ -984,6 +687,11 @@ go run ./cmd/linkup-check -verify-saved -report $report -app-url http://127.0.0.
 Режим выполняет только чтение: сравнивает сохранённые состояния и версии
 строк, проверяет GET пары с обеих сторон и отсутствие заблокированных
 кандидатов в обеих выдачах.
+
+</details>
+
+<details>
+<summary><strong>Прогон 12 декабря и регрессионные тесты</strong></summary>
 
 ### Проверки и фактические результаты
 
@@ -1083,13 +791,17 @@ go test -race -tags=dbintegration -count=1 ./internal/postgres -v
 Общий прогон выполнен после их слияния и слияния инфраструктуры
 [PR #47](https://github.com/kmradished/GOsapiens/pull/47).
 
+</details>
+
+<details>
+<summary><strong>Повторная проверка 15 декабря после исправлений</strong></summary>
+
 ### Повторная проверка после исправлений, 15.12.2026
 
 Проверена совместная сборка: `develop` на `80d8d67` с исправлением discovery
 из [PR #53](https://github.com/kmradished/GOsapiens/pull/53), затем изменения
 Полины из [PR #54](https://github.com/kmradished/GOsapiens/pull/54) до commit
-`9f4df2f49ae106a9abf439bf6f37de1861be7ef0`. PR #54 нужно объединить перед PR
-с результатами этой проверки.
+`9f4df2f49ae106a9abf439bf6f37de1861be7ef0`. PR #54 вошёл в develop до публикации результатов проверки.
 
 Сервер и fallback используют `internal/rankingorder`: сумма трёх счётчиков
 по убыванию, при равенстве — ID по возрастанию. Успешный ответ RPC клиент
@@ -1155,3 +867,475 @@ docker compose up -d --build db ranking backend
 `go test -race -tags=dbintegration -count=1 -timeout=90s ./internal/postgres ./cmd/server`
 на настоящей PostgreSQL, включая исправленную выборку discovery.
 Результаты относятся к новой проверке, а не к прогону 12 декабря.
+
+</details>
+
+## Предыдущие лабораторные
+
+Здесь собраны команды и контракты отдельных этапов разработки. Для запуска текущей версии используйте раздел [Первый запуск](#первый-запуск).
+
+<details>
+<summary><strong>ЛР1 · Правила подбора и демонстрации</strong></summary>
+
+### Проверка лайка
+
+Проверяет возможность поставить лайк кандидату.
+Возвращает разрешение или причину отказа: лайк себе, отсутствующий
+или неактивный профиль, блокировка.
+Ошибка хранилища возвращается отдельно.
+
+Повторный Like допускается; отсутствие изменений и пропуск `Save`
+определяет application-слой.
+
+Реализация: `internal/likes`, хранилище: `internal/memory/like_state.go`.
+
+### Создание мэтча — контракт D
+
+Исполнитель: @arina280607-cell. Задача: #4.
+
+Service.Resolve принимает два непустых различных ID пользователей
+и определяет результат по сохранённым реакциям:
+
+- при отсутствии взаимных лайков возвращается waiting_for_like;
+- при взаимных лайках создаётся и сохраняется мэтч — match_created;
+- существующий мэтч повторно не сохраняется — match_already_exists.
+
+Реакции имеют направление. Мэтч является общей связью:
+пары u1–u10 и u10–u1 обозначают один мэтч.
+Существующий мэтч подтверждает ранее состоявшиеся взаимные лайки.
+
+Service.FullProfile выдаёт полный профиль только при наличии
+сохранённого мэтча. Доступ предоставляется обоим пользователям.
+
+Реализация включает бизнес-функцию Decide, Service, интерфейс
+DataSource и in-memory хранилище Interactions.
+Ошибки источника возвращаются отдельно от бизнес-результата;
+при оборачивании через %w сохраняется причина ошибки.
+
+Запуск демонстрации: `go run ./cmd/matching-demo`.
+
+Проверки: `go test ./...` и `go vet ./...`.
+
+### Подбор по общим интересам
+
+Пакет `internal/discovery/interests` реализует подбор активных пользователей,
+у которых с текущим пользователем совпадает хотя бы один фильм, музыкальный
+интерес или книга.
+
+Правила контракта:
+
+- текущий пользователь исключается из результата;
+- неактивные анкеты исключаются;
+- пользователи без общих интересов исключаются;
+- повторяющиеся интересы не создают дубликаты;
+- порядок кандидатов сохраняется;
+- результат содержит только ID кандидата и общие интересы, без имени и фотографии;
+- отсутствие подходящих кандидатов возвращается как корректный пустой список;
+- ошибки источника данных возвращаются отдельно от пустого результата.
+
+Реализация разделена на чистую бизнес-функцию, Service, интерфейс источника
+профилей и in-memory источник данных.
+
+### Подбор доступных кандидатов
+
+Пакет `internal/discovery/available` формирует список кандидатов, которых ещё
+можно показать текущему пользователю.
+
+Из результата исключаются:
+
+- сам пользователь;
+- неактивные анкеты;
+- заблокированные пользователи;
+- уже просмотренные анкеты;
+- пользователи, которым уже поставили лайк или дизлайк.
+
+Если доступных кандидатов нет, возвращается пустой список без ошибки. Service
+получает профили и ограничения через интерфейсы, а правила отбора находятся в
+отдельной функции.
+
+### Запуск
+
+Контракты A и C:
+
+```bash
+go run ./cmd/demo
+```
+
+Контракт B:
+
+```bash
+go run ./cmd/available-demo
+```
+
+Контракт D:
+
+```bash
+go run ./cmd/matching-demo
+```
+
+</details>
+
+<details>
+<summary><strong>ЛР2 · Обработка лайка, хранение пары и сквозные тесты</strong></summary>
+
+### Обработка лайка — ЛР2
+
+Исполнитель: @klarty-n
+
+`internal/application.Service` получает `LikeChecker`, `PairStore` и
+`DecideLikeFunc` через конструктор. Метод `Like(actorID, targetID)` сначала
+проверяет допуск, затем создаёт канонический `domain.PairKey` и загружает
+`domain.PairState`. Если пара ещё не сохранена (`found=false`), используется
+нулевое состояние.
+
+После вызова `DecideLikeFunc` сервис сохраняет новое состояние ровно один раз
+при `Changed=true`. При `Changed=false` запись не выполняется. Успешный
+результат изменения возвращается только после успешного `Save`.
+
+При отказе проверки сервис возвращает `LikeDeniedError` с причиной отказа.
+При технической ошибке `Check`, `Load`, `DecideLikeFunc` или `Save` результат
+равен `domain.LikeDecision{}`, а исходная ошибка доступна через `errors.Is`.
+
+Тесты в `internal/application/service_test.go` используют fake-зависимости:
+проверяют обычный Like и канонический ключ, отсутствие пары, повтор без `Save`,
+отказ допуска, ошибки `Load` и `Save`, а также успешный повтор после устранения
+ошибки сохранения. Запуск: `go test ./internal/application`.
+
+Чистая функция `matching.DecideLike` вычисляет новое состояние пары и признаки
+`Changed`, `Matched`, `MatchedNow`. Ответный Like создаёт взаимность с
+`MatchedNow=true`, а повторы возвращают `Changed=false` и `MatchedNow=false`.
+Функция не обращается к хранилищам и не изменяет входное состояние.
+
+### Хранение состояния пары — ЛР2
+
+Исполнитель: @kmradished. Задача: #14.
+
+Реализованы два адаптера `application.PairStore`:
+
+- `memory.PairStore` хранит состояния в map по ключу `domain.PairKey`;
+- `jsonpairs.PairStore` хранит JSON-байты: `Save` выполняет `json.Marshal`,
+  `Load` — `json.Unmarshal`.
+
+Отсутствующая пара возвращает `found=false` без ошибки. Повторный `Save`
+полностью заменяет состояние. Разные пары независимы. Невалидный ключ
+возвращает `domain.ErrInvalidPair` без изменения сохранённых данных.
+
+Оба адаптера проходят общий набор тестов `internal/storecontract.Check`.
+
+### Сквозной тест — ЛР2
+
+`TestScenario` в `internal/integration/scenario_test.go` объединяет реальные
+`application.Service`, `likes.Service`, `matching.DecideLike` и memory-хранилища.
+
+Проверяется последовательность:
+
+- первый Like сохраняет состояние;
+- повторный Like не вызывает новый `Save`;
+- ответный Like создаёт взаимность с `MatchedNow=true`;
+- повтор после взаимности не вызывает новый `Save` и возвращает `MatchedNow=false`.
+
+После каждого шага проверяются сохранённое состояние пары
+и количество вызовов `Save`: 1, 1, 2, 2.
+
+### ЛР2: допуск Like - Полина
+
+Вызывайте `likes.Service.Check(ctx, actorID, targetID)` для проверки допуска:
+лайк себе, отсутствующий или неактивный профиль и блокировка в любую сторону
+возвращают отказ. Повторный Like проходит без проверки `HasReaction`;
+успешный no-op без новой записи определяет application-слой.
+Отсутствующий профиль обозначается `domain.ErrProfileNotFound`,
+причины технических ошибок доступны через `errors.Is`.
+
+Проверка: `go test ./internal/likes ./internal/memory`.
+
+</details>
+
+<details>
+<summary><strong>ЛР3 · Выдача кандидатов, Profile API и ревью</strong></summary>
+
+### Выдача кандидатов — ЛР3
+
+`GET /v1/me/discovery` → `DiscoveryService.Discover` → правила подбора из ЛР1,
+фильтр и пагинация. Автор @klarty-n. Запрос требует `X-Demo-User` и пустое тело.
+
+- `interest` необязателен. Точное совпадение среди общих фильмов, музыки или книг.
+  Пробелы по краям удаляются, регистр сохраняется, пустое значение даёт `400`.
+- `limit` от 1 до 50, по умолчанию 20. `offset` от 0, по умолчанию 0.
+  Оба параметра целые. Фильтр и исключения, включая исходящие лайки,
+  применяются до пагинации. Порядок профилей сохраняется.
+
+Неизвестные, повторённые и некорректные параметры дают `400 invalid_query`.
+Ответ `200` содержит только анонимные карточки. Пустая страница даёт `items: []`.
+
+```json
+{"items":[{"candidate_id":"u6","common_movies":["Dune"],"common_music":[],"common_books":[]}],"limit":1,"offset":0}
+```
+
+Ошибки имеют поля `code` и `message`. Коды `invalid_query`, `invalid_body` и
+`invalid_demo_user` дают `400`, `profile_not_found` — `404`, `internal_error` — `500`.
+
+Команды для общего сервера с чистым состоянием и четырьмя кандидатами `u6`,
+`u2`, `u5`, `u4` для `u1` с общим фильмом `Dune`. Укажи адрес сервера в `base`.
+
+```bash
+base=http://localhost:8080
+curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=0" # 200, u6 и u2
+curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=2" # 200, u5 и u4
+curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=4" # 200, items: []
+curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?limit=0" # 400, invalid_query
+curl -i -X PUT -H 'X-Demo-User: u1' "$base/v1/me/likes/u6" # 200, changed: true
+curl -i -H 'X-Demo-User: u1' "$base/v1/me/discovery?interest=Dune&limit=2&offset=0" # 200, u2 и u5
+```
+
+### ЛР3 Полина: локальный Profile API
+
+Запустите зависимость отдельным процессом с тем же `DATABASE_URL`, что и backend,
+после миграций и загрузки фикстур:
+
+```bash
+go run ./cmd/profile-api
+```
+
+`GET /profiles/u1` возвращает `{"id":"u1","active":true}`. Оба поля обязательны.
+Активные профили — `u1`, `u2`, `u4`, `u5`, `u6`, `u7`. Профиль `u3` неактивен.
+Неизвестный ID даёт 404.
+
+Режим можно задать флагом `-mode` при запуске или переключить на работающем сервере:
+
+```bash
+curl -i -X PUT http://127.0.0.1:8081/_mode/slow
+curl -i http://127.0.0.1:8081/profiles/u1
+curl -i -X PUT http://127.0.0.1:8081/_mode/ok
+```
+
+| Режим | Ответ Profile API |
+| --- | --- |
+| `ok` | Актуальный профиль из PostgreSQL |
+| `missing` | 404 |
+| `error` | 500 |
+| `slow` | Задержка с учётом отмены запроса |
+| `large` | JSON больше лимита клиента |
+
+Флаги сервера по умолчанию — `-addr 127.0.0.1:8081`, `-mode ok`,
+`-slow-delay 2s`, `-large-bytes 8192`.
+
+В `cmd/server` в `profileapi.NewClient` передаются настроенный base URL,
+общий `*http.Client` с таймаутом `600ms` и лимит `4096` байт.
+Клиент используется в `likes.NewService` как источник профилей.
+`Check` получает контекст команды с общим бюджетом `700ms`.
+Ошибка `domain.ErrProfileNotFound` превращается в отказ `profile_not_found`.
+Технические ошибки распознаются через `errors.Is(err, profileapi.ErrDependency)`.
+Причина таймаута или отмены доступна через `errors.Is` и `errors.As`.
+
+### Issue, PR и review — ЛР3
+
+| Участница | Issue | PR | Review |
+| --- | --- | --- | --- |
+| Полина | [#22](https://github.com/kmradished/GOsapiens/issues/22) | [#26](https://github.com/kmradished/GOsapiens/pull/26) | [Даша](https://github.com/kmradished/GOsapiens/pull/26#pullrequestreview-5830854295) |
+| Арина | [#23](https://github.com/kmradished/GOsapiens/issues/23) | [#21](https://github.com/kmradished/GOsapiens/pull/21) | [Полина](https://github.com/kmradished/GOsapiens/pull/21#pullrequestreview-5831806415) |
+| Даша | [#24](https://github.com/kmradished/GOsapiens/issues/24) | [#28](https://github.com/kmradished/GOsapiens/pull/28) | [Марго](https://github.com/kmradished/GOsapiens/pull/28#pullrequestreview-5827013696) |
+| Марго | [#25](https://github.com/kmradished/GOsapiens/issues/25) | [#27 — CI](https://github.com/kmradished/GOsapiens/pull/27), [#29 — store и HTTP-обвязка](https://github.com/kmradished/GOsapiens/pull/29) | [Арина](https://github.com/kmradished/GOsapiens/pull/29#pullrequestreview-5831473166) |
+
+При сдаче команда указывает точный commit итоговой сборки и ссылку на его
+успешный CI. Текущий commit можно узнать командой `git rev-parse HEAD`.
+
+</details>
+
+<details>
+<summary><strong>ЛР4 · PostgreSQL, профили, HTTP и проверка сохранности</strong></summary>
+
+### PostgreSQL для ЛР4
+
+Общие договорённости команды: [контракт ЛР4](lr4-contract.md).
+Исходная сборка ЛР3 — commit `efe8ce6921ef0fd721497a1af3c922e1c0359d56`.
+Сервер `cmd/server` использует PostgreSQL для лайков, мэтчей, блокировок, профилей
+и выдачи кандидатов. Profile API читает id и active из той же PostgreSQL и проверяет
+профили перед записью лайка. Store.Like повторно проверяет оба профиля и
+блокировки внутри транзакции записи.
+
+Для ЛР4 нужны Go 1.24.0 или новее и Docker Compose. Версия Go и pgx совпадают
+с примером Lab04 преподавателя. ORM и библиотека миграций не используются.
+
+Запуск отдельной локальной учебной БД:
+
+```bash
+docker compose up -d --wait db
+bash scripts/db.sh migrate
+bash scripts/db.sh reset
+export DATABASE_URL='postgres://gosapiens:gosapiens@127.0.0.1:55432/gosapiens?sslmode=disable'
+```
+
+`migrate` применяет номерные SQL и записывает их в schema_migrations;
+повтор пропускает применённые номера. Схема 001 из ЛР4 принимается без потери
+данных. Следующие изменения добавляются новой номерной миграцией.
+`reset` удаляет бизнес-данные локальной учебной
+БД и загружает фикстуры. Эти скрипты используют только БД из compose.yaml.
+Для собственной PostgreSQL примените те же SQL через psql и задайте свой URL.
+Пароли в Compose предназначены для локального учебного запуска.
+
+Фикстуры сохраняют порядок кандидатов ЛР3. Для u1 нет исходящих Like, u7
+заблокировал u1. Дополнительно u2 лайкнул u5, а у u4/u6 уже есть активный мэтч.
+Пары без реакций можно проверять на u1/u2. Данные сохраняются в Docker volume
+между остановками; `docker compose stop db` останавливает БД.
+
+Проверки на настоящей PostgreSQL:
+
+```bash
+TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./internal/postgres -v
+```
+
+Тесты создают и удаляют только собственные schemas; нужны права CREATE SCHEMA.
+При отсутствии TEST_DATABASE_URL обязательная команда падает, а не делает Skip.
+Проверяются миграция/фикстуры, UNIQUE/FK/CHECK, захват существующей и ещё не
+созданной пары, отмена ожидания и откат промежуточной записи. Тесты конкурентных
+`Like`/`Block` и `Like`/`Unlike` проверяют оба порядка команд и подтверждают
+ожидание блокировки через `pg_blocking_pids`.
+CI запускает эту команду с сервисом PostgreSQL.
+
+### Профиль с проверкой версии
+
+Задача Полины [#33](https://github.com/kmradished/GOsapiens/issues/33).
+Маршруты GET и PUT `/v1/profiles/{profileID}` регистрирует `profilehttp.NewHandler`.
+Общая сборка использует действующий middleware `X-Demo-User`.
+
+```bash
+go test ./internal/profilehttp
+TEST_DATABASE_URL="$DATABASE_URL" go test -race -tags=dbintegration -count=1 ./internal/postgres -run 'Profile'
+```
+
+### HTTP-приложение — ЛР4
+
+Нужен Go 1.24.0 или новее. Команды выполняются из корня репозитория.
+Приложение и Profile API запускаются в двух терминалах; публичные API не используются.
+
+Первый терминал — локальная зависимость. Задай тот же `DATABASE_URL`,
+который использует backend, после миграций и загрузки фикстур:
+
+```bash
+go run ./cmd/profile-api
+```
+
+Во втором терминале задай `DATABASE_URL`, как указано выше, и запусти приложение:
+
+```bash
+go run ./cmd/server
+```
+
+Приложение слушает `127.0.0.1:8080`, Profile API — `127.0.0.1:8081`.
+Проверка запуска: `curl -i http://127.0.0.1:8080/healthz`.
+Перед бизнес-сценарием дождитесь 200 от `http://127.0.0.1:8080/readyz`.
+Настройки адресов, бюджетов и лимитов описаны в [API-контракте](api-contract.md#конфигурация-и-ресурсы).
+В примере с другими адресами backend слушает порт `9090`, а Profile API — `9092`. Порт `9091` остаётся свободным для ranking.
+
+```bash
+go run ./cmd/profile-api -addr 127.0.0.1:9092
+# В другом терминале:
+HTTP_ADDR=127.0.0.1:9090 PROFILE_URL=http://127.0.0.1:9092 go run ./cmd/server
+```
+
+Фикстуры PostgreSQL для backend и Profile API находятся в `sql/reset.sql`:
+
+| ID | Состояние |
+| --- | --- |
+| `u1` | Текущий пользователь в примерах |
+| `u6`, `u2`, `u5`, `u4` | Активные кандидаты для `u1` в таком порядке |
+| `u3` | Неактивный профиль |
+| `u7` | Активный профиль, заблокировавший `u1` |
+
+У всех профилей есть фильм `Dune`. Поэтому для `u1` с `interest=Dune&limit=2`
+первая страница содержит `u6`, `u2`, вторая — `u5`, `u4`.
+У `u1` на старте нет исходящих лайков, просмотров и дизлайков.
+
+| Маршрут | Use case и прежняя логика | Автор |
+| --- | --- | --- |
+| `PUT /v1/me/likes/{targetID}` | `LikeContext`: допуск из ЛР1, чистый `DecideLike` из ЛР2, транзакция PostgreSQL | Арина; проверка допуска и HTTP-профили — Полина |
+| `GET /v1/me/pairs/{targetID}` | `PairMatchedContext` читает сохранённую пару без записи | Арина |
+| `GET /v1/me/discovery` | `DiscoveryService.DiscoverContext` вызывает `Store.DiscoveryPage`. SQL отбирает доступных кандидатов с учётом интересов, блокировок и исходящих лайков до пагинации. `interests.Discover` формирует анонимные карточки. | Даша |
+| `DELETE /v1/me/likes/{targetID}` | Отзыв собственного лайка и деактивация мэтча | Марго |
+| `PUT /v1/me/blocks/{targetID}` | Блокировка и деактивация мэтча | Даша |
+| `GET /v1/profiles/{profileID}`, `PUT /v1/profiles/{profileID}` | Чтение и изменение своего профиля с проверкой версии | Полина |
+| Общая сборка | Один store для всех маршрутов, конфигурация, middleware, HTTP-сервер и его остановка | Марго |
+
+Сценарий проверяет выдачу, лайк и повтор, мэтч, отзыв, блокировку, редактирование
+профиля, отказ при старой версии и ошибки Profile API. Запусти его в третьем
+терминале после загрузки фикстур:
+
+```bash
+bash scripts/lr4-demo.sh
+```
+
+Перед повтором восстанови учебные данные командой `bash scripts/db.sh reset`.
+Для других адресов задай переменные `APP_URL` и `PROFILE_URL` перед запуском скрипта.
+
+Чтобы проверить сохранность, после успешного сценария перезапусти только
+`cmd/server` с тем же `DATABASE_URL`, затем выполни:
+
+```bash
+bash scripts/lr4-demo.sh after-restart
+```
+
+Скрипт проверит, что изменение профиля и блокировка сохранились. Так же можно
+проверить второй экземпляр сервера с той же БД. Запусти его с
+`HTTP_ADDR=127.0.0.1:8082 go run ./cmd/server` и передай его адрес скрипту:
+
+```bash
+APP_URL=http://127.0.0.1:8082 bash scripts/lr4-demo.sh after-restart
+```
+
+`X-Demo-User` — учебная идентичность, которую клиент может подставить самостоятельно.
+Отсутствующий или неверный заголовок даёт `400`; предметные проверки остаются в приложении.
+Каждый ответ получает серверный `X-Request-ID`; журналы содержат этот ID, метод,
+путь, статус, длительность, а при ошибке — внутреннюю причину с тем же ID.
+
+Для остановки приложения нажми `Ctrl+C` в его терминале. Оно ждёт активные запросы
+до `SHUTDOWN_TIMEOUT`, затем принудительно закрывает соединения и сообщает об ошибке,
+если времени не хватило. Команда `go build -o /tmp/gosapiens-server ./cmd/server`
+создаёт отдельный бинарник для проверки `SIGTERM`: запускай его вместо `go run`.
+
+</details>
+
+<details>
+<summary><strong>Команды для запуска тестов прошлых лабораторных</strong></summary>
+
+### Тесты
+
+```bash
+test -z "$(gofmt -l .)"
+go build ./...
+go test -count=1 ./...
+go vet ./...
+go test -race -count=1 ./...
+```
+
+Отдельный запуск сквозного теста:
+
+```bash
+go test -count=1 ./internal/integration -run TestScenario -v
+```
+
+Сквозной HTTP-сценарий, отказы зависимости и отмена клиентского запроса:
+
+```bash
+go test -count=1 ./cmd/server -run TestHTTP -v
+```
+
+Два application-сервиса на одном store: 64 одновременных Like с повторами и
+встречными реакциями дают две записи и ровно один `MatchedNow`:
+
+```bash
+go test -race -count=1 ./internal/integration -run TestConcurrentLikesAcrossServices -v
+```
+
+Ожидание активного запроса при Shutdown, принудительное закрытие после grace
+и задержанное тело запроса проверяются без Sleep, с каналами и watchdog:
+
+```bash
+go test -count=1 ./internal/webserver -run 'TestRunShutdown|TestServerLimitsDelayedRequestBody' -v
+```
+
+CI запускает форматирование, сборку, тесты, vet и race:
+[Go CI](https://github.com/kmradished/GOsapiens/actions/workflows/go.yml).
+
+</details>
+
+[Вернуться к оглавлению](#оглавление)
