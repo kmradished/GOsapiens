@@ -26,6 +26,7 @@ func TestDeleteLikeHandler(t *testing.T) {
 		{name: "missing actor", target: "u2", status: 400, code: "invalid_demo_user"},
 		{name: "invalid target", user: "u1", target: "!", status: 400, code: "invalid_id"},
 		{name: "self unlike", user: "u1", target: "u1", status: 400, code: "invalid_id"},
+		{name: "self unlike with body", user: "u1", target: "u1", body: "{}", status: 400, code: "invalid_id"},
 		{name: "query", user: "u1", target: "u2", query: "?x=1", status: 400, code: "invalid_query"},
 		{name: "body", user: "u1", target: "u2", body: "{}", status: 400, code: "invalid_body"},
 		{name: "missing profile", user: "u1", target: "u2", storeErr: domain.ErrProfileNotFound, status: 404, code: "profile_not_found", calls: 1},
@@ -51,7 +52,7 @@ func TestDeleteLikeHandler(t *testing.T) {
 					id := domain.UserID(r.Header.Get("X-Demo-User"))
 					return id, id != ""
 				},
-				func(id domain.UserID) bool { return id == "u1" || id == "u2" },
+				validTestID,
 			))
 			req := httptest.NewRequest(http.MethodDelete, "/v1/me/likes/"+tc.target+tc.query, strings.NewReader(tc.body))
 			req.Header.Set("X-Demo-User", tc.user)

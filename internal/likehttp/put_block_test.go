@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
 	"github.com/kmradished/GOsapiens/internal/webserver"
@@ -30,6 +31,7 @@ func TestPutBlock(t *testing.T) {
 		{name: "invalid actor", actor: "bad/id", target: "u2", status: 400, code: "invalid_demo_user"},
 		{name: "invalid target", actor: "u1", target: "bad/id", status: 400, code: "invalid_id"},
 		{name: "self", actor: "u1", target: "u1", status: 400, code: "invalid_id"},
+		{name: "self with body", actor: "u1", target: "u1", body: "{}", status: 400, code: "invalid_body"},
 		{name: "actor in query", actor: "u1", target: "u2", query: "?actor_id=u6", status: 400, code: "invalid_query"},
 		{name: "actor in body", actor: "u1", target: "u2", body: `{"actor_id":"u6"}`, status: 400, code: "invalid_body"},
 		{name: "whitespace body", actor: "u1", target: "u2", body: " ", status: 400, code: "invalid_body"},
@@ -73,7 +75,7 @@ func TestPutBlock(t *testing.T) {
 					t.Fatal("internal error leaked")
 				}
 			} else {
-				var body blockResponse
+				var body pairChangeResponse
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Changed != tc.change.Changed || body.Matched {
 					t.Fatalf("success body: %s, %v", response.Body, err)
 				}
@@ -82,16 +84,11 @@ func TestPutBlock(t *testing.T) {
 	}
 }
 
-type failedBlockBody struct{}
-
-func (failedBlockBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
-func (failedBlockBody) Close() error             { return nil }
-
 func TestPutBlockRejectsUnreadableBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/v1/me/blocks/u2", nil)
 	req.Header.Set("X-Demo-User", "u1")
 	req.SetPathValue("targetID", "u2")
-	req.Body = failedBlockBody{}
+	req.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
 	block := func(context.Context, domain.UserID, domain.UserID) (domain.PairChange, error) {
 		t.Fatal("invalid request reached storage")
 		return domain.PairChange{}, nil
