@@ -8,6 +8,7 @@ import (
 
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 type recommendationResponse struct {
@@ -24,16 +25,16 @@ func NewGetRecommendationsHandler(
 	return func(w http.ResponseWriter, r *http.Request) {
 		actorID, ok := currentUser(r)
 		if !ok || actorID == "" {
-			writeError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
 			return
 		}
 		query, err := parseQuery(r.URL.RawQuery)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if !bodyIsEmpty(r) {
-			writeError(w, http.StatusBadRequest, "invalid_body", "Request body must be empty")
+			httpresponse.WriteError(w, http.StatusBadRequest, "invalid_body", "Request body must be empty")
 			return
 		}
 
@@ -47,15 +48,15 @@ func NewGetRecommendationsHandler(
 			logger.ErrorContext(ctx, "recommendations failed", "request_id", requestID, "error", err)
 			switch {
 			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-				writeError(w, http.StatusGatewayTimeout, "request_timeout", "Request budget expired")
+				httpresponse.WriteError(w, http.StatusGatewayTimeout, "request_timeout", "Request budget expired")
 			case errors.Is(err, domain.ErrProfileNotFound):
-				writeError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
+				httpresponse.WriteError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
 			case errors.Is(err, domain.ErrDatabaseUnavailable):
-				writeError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
+				httpresponse.WriteError(w, http.StatusServiceUnavailable, "database_unavailable", "Database is unavailable")
 			case errors.Is(err, domain.ErrTransactionRetryable):
-				writeError(w, http.StatusServiceUnavailable, "transaction_retryable", "Repeat the recommendations request")
+				httpresponse.WriteError(w, http.StatusServiceUnavailable, "transaction_retryable", "Repeat the recommendations request")
 			default:
-				writeError(w, http.StatusInternalServerError, "internal_error", "Could not recommend candidates")
+				httpresponse.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not recommend candidates")
 			}
 			return
 		}
@@ -65,7 +66,7 @@ func NewGetRecommendationsHandler(
 		if result.Partial {
 			logger.WarnContext(ctx, "recommendations interests incomplete", "request_id", requestID, "error", result.PartialCause)
 		}
-		writeJSON(w, http.StatusOK, recommendationResponse{
+		httpresponse.WriteJSON(w, http.StatusOK, recommendationResponse{
 			discoveryResponse: newDiscoveryResponse(result.Cards, query),
 			Fallback:          result.Fallback,
 			Partial:           result.Partial,

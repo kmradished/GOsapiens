@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 func TestDeleteLikeHandler(t *testing.T) {
@@ -64,7 +65,7 @@ func TestDeleteLikeHandler(t *testing.T) {
 					rec.Code, calls, tc.status, tc.calls, rec.Body)
 			}
 			if tc.code != "" {
-				var response errorResponse
+				var response httpresponse.Error
 				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Code != tc.code {
 					t.Fatalf("want code %q, got %s", tc.code, rec.Body)
 				}

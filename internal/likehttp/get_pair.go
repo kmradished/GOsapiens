@@ -2,11 +2,11 @@ package likehttp
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 type pairResponse struct {
@@ -17,11 +17,6 @@ type pairResponse struct {
 type pairChangeResponse struct {
 	Changed bool `json:"changed"`
 	Matched bool `json:"matched"`
-}
-
-type errorResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 // NewGetPairHandler сохраняет поддержку обработчиков чтения ЛР № 3.
@@ -58,24 +53,14 @@ func NewGetPairHandlerContext(
 			if writeDatabaseError(w, err) {
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "internal_error",
+			httpresponse.WriteError(w, http.StatusInternalServerError, "internal_error",
 				"Could not read pair state")
 			return
 		}
 
-		writeJSON(w, http.StatusOK, pairResponse{
+		httpresponse.WriteJSON(w, http.StatusOK, pairResponse{
 			TargetID: targetID,
 			Matched:  matched,
 		})
 	}
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, errorResponse{Code: code, Message: message})
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
 }

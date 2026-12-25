@@ -9,6 +9,7 @@ import (
 
 	"github.com/kmradished/GOsapiens/internal/application"
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 	"github.com/kmradished/GOsapiens/internal/likes"
 )
 
@@ -38,7 +39,7 @@ func NewPutLikeHandler(
 			return
 		}
 
-		writeJSON(w, http.StatusOK, likeResponse{
+		httpresponse.WriteJSON(w, http.StatusOK, likeResponse{
 			Matched:    decision.Matched,
 			Changed:    decision.Changed,
 			MatchedNow: decision.MatchedNow,
@@ -48,16 +49,16 @@ func NewPutLikeHandler(
 
 func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(error) bool) {
 	if errors.Is(err, domain.ErrProfileNotFound) {
-		writeError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
+		httpresponse.WriteError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
 		return
 	}
 
 	if errors.Is(err, domain.ErrSelfLike) {
-		writeError(w, http.StatusConflict, "self_like", "Cannot like your own profile")
+		httpresponse.WriteError(w, http.StatusConflict, "self_like", "Cannot like your own profile")
 		return
 	}
 	if errors.Is(err, domain.ErrInactiveProfile) {
-		writeError(w, http.StatusConflict, "inactive_profile", "Profile is inactive")
+		httpresponse.WriteError(w, http.StatusConflict, "inactive_profile", "Profile is inactive")
 		return
 	}
 
@@ -65,26 +66,26 @@ func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(
 	if errors.As(err, &denied) {
 		switch denied.Reason {
 		case likes.ReasonSelfLike:
-			writeError(w, http.StatusConflict, "self_like", "Cannot like your own profile")
+			httpresponse.WriteError(w, http.StatusConflict, "self_like", "Cannot like your own profile")
 			return
 		case likes.ReasonInactiveProfile:
-			writeError(w, http.StatusConflict, "inactive_profile", "Profile is inactive")
+			httpresponse.WriteError(w, http.StatusConflict, "inactive_profile", "Profile is inactive")
 			return
 		case likes.ReasonBlocked:
-			writeError(w, http.StatusForbidden, "blocked", "Like is blocked")
+			httpresponse.WriteError(w, http.StatusForbidden, "blocked", "Like is blocked")
 			return
 		case likes.ReasonProfileNotFound:
-			writeError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
+			httpresponse.WriteError(w, http.StatusNotFound, "profile_not_found", "Profile not found")
 			return
 		}
 	}
 
 	if errors.Is(err, domain.ErrBlocked) {
-		writeError(w, http.StatusForbidden, "blocked", "Like is blocked")
+		httpresponse.WriteError(w, http.StatusForbidden, "blocked", "Like is blocked")
 		return
 	}
 	if errors.Is(err, domain.ErrInvalidPair) {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Invalid pair")
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id", "Invalid pair")
 		return
 	}
 
@@ -92,12 +93,12 @@ func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(
 		var networkErr net.Error
 		if errors.Is(err, context.DeadlineExceeded) ||
 			(errors.As(err, &networkErr) && networkErr.Timeout()) {
-			writeError(w, http.StatusGatewayTimeout, "dependency_timeout",
+			httpresponse.WriteError(w, http.StatusGatewayTimeout, "dependency_timeout",
 				"Profile service did not respond in time")
 			return
 		}
 
-		writeError(w, http.StatusBadGateway, "dependency_unavailable",
+		httpresponse.WriteError(w, http.StatusBadGateway, "dependency_unavailable",
 			"Profile service is unavailable")
 		return
 	}
@@ -106,5 +107,5 @@ func writePutLikeError(w http.ResponseWriter, err error, isDependencyError func(
 		return
 	}
 
-	writeError(w, http.StatusInternalServerError, "internal_error", "Could not apply like")
+	httpresponse.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not apply like")
 }

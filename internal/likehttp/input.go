@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 )
 
 type targetRule int
@@ -22,7 +23,7 @@ func validateInput(
 ) (domain.UserID, domain.UserID, bool) {
 	actorID, ok := currentUser(r)
 	if !ok || actorID == "" {
-		writeError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_demo_user", "X-Demo-User is missing or invalid")
 		return "", "", false
 	}
 
@@ -33,18 +34,18 @@ func validateInput(
 		if rule == requireOtherUser {
 			message = "targetID must identify another user"
 		}
-		writeError(w, http.StatusBadRequest, "invalid_id", message)
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_id", message)
 		return "", "", false
 	}
 
 	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusBadRequest, "invalid_query",
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_query",
 			"This route does not accept query parameters")
 		return "", "", false
 	}
 
 	if !requestBodyIsEmpty(r) {
-		writeError(w, http.StatusBadRequest, "invalid_body",
+		httpresponse.WriteError(w, http.StatusBadRequest, "invalid_body",
 			"Request body must be empty")
 		return "", "", false
 	}

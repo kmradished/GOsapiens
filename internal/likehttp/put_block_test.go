@@ -13,6 +13,7 @@ import (
 	"testing/iotest"
 
 	"github.com/kmradished/GOsapiens/internal/domain"
+	"github.com/kmradished/GOsapiens/internal/httpresponse"
 	"github.com/kmradished/GOsapiens/internal/webserver"
 )
 
@@ -67,7 +68,7 @@ func TestPutBlock(t *testing.T) {
 				t.Fatalf("status=%d calls=%d body=%s", response.Code, calls, response.Body)
 			}
 			if tc.code != "" {
-				var body errorResponse
+				var body httpresponse.Error
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Code != tc.code || body.Message == "" {
 					t.Fatalf("error body: %s, %v", response.Body, err)
 				}
